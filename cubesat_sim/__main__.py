@@ -22,6 +22,7 @@ from .io import HitlController, SitlController
 from .estimator_log import EstimatorLog
 from .pacing import pace
 from .protocol_log import ProtocolRxLogger
+from .ground_passes import PassMonitor
 
 
 def telemetry_row(plant, applied):
@@ -50,12 +51,14 @@ def run(config, on_output_ready=None):
     file = None
     progress = None
     controller = None
+    monitor = None
     interrupted = False
     step_in_progress = False
     last_completed_time = 0.0
     last_recorded_time = 0.0
     last_applied = np.zeros(3)
     try:
+        monitor = PassMonitor(config)
         output = sim.get("output_csv")
         if output:
             Path(output).parent.mkdir(parents=True, exist_ok=True)
@@ -64,7 +67,7 @@ def run(config, on_output_ready=None):
             writer.writerow(["time_s", "x_m", "y_m", "z_m", "wx_rad_s", "wy_rad_s", "wz_rad_s", "boom_length_m", "Ixx_kg_m2", "Iyy_kg_m2", "Izz_kg_m2", "mx_Am2", "my_Am2", "mz_Am2", "Bx_T", "By_T", "Bz_T", "sigma_BN_x", "sigma_BN_y", "sigma_BN_z",
                              "battery_energy_Wh", "battery_soc", "solar_power_W", "magnetorquer_power_W", "battery_power_W", "sunlight_fraction", "unserved_power_W", "unserved_energy_Wh",
                              "solar_energy_Wh", "magnetorquer_energy_Wh", "charging_loss_Wh", "curtailed_energy_Wh",
-                             "nominal_power_W", "nominal_energy_Wh"])
+                             "nominal_power_W", "nominal_energy_Wh", *monitor.columns])
         if output:
             estimator_log = EstimatorLog(output)
         if on_output_ready is not None:
@@ -76,6 +79,10 @@ def run(config, on_output_ready=None):
             config["hitl"], on_receive=ProtocolRxLogger(lambda line: tqdm.write(line, file=sys.stderr))
             if config["hitl"].get("log_usb_rx", False) else None
         )
+        if monitor.station is not None:
+            monitor.update(plant.state()["position_m"], plant.time_s)
+            if file:
+                writer.writerow(telemetry_row(plant, last_applied) + monitor.values)
         periods = {key: round(sim[key] / plant.dt) for key in ("magnetometer_period_s", "accelerometer_period_s", "gyroscope_period_s", "sun_period_s", "control_period_s", "telemetry_period_s")}
         steps = round(sim["duration_s"] / plant.dt)
         checkpoint_steps = sim.get("checkpoint_steps", 1000)
@@ -107,9 +114,12 @@ def run(config, on_output_ready=None):
             last_completed_time = plant.time_s
             last_applied = applied.copy()
             step_in_progress = False
+            if monitor.station is not None:
+                monitor.update(plant.state()["position_m"], plant.time_s)
             checkpoint = checkpoint_steps > 0 and (tick + 1) % checkpoint_steps == 0
-            if file and ((tick + 1) % periods["telemetry_period_s"] == 0 or checkpoint):
-                writer.writerow(telemetry_row(plant, applied))
+            if file and ((tick + 1) % periods["telemetry_period_s"] == 0 or checkpoint
+                         or monitor.transition or (monitor.station is not None and tick + 1 == steps)):
+                writer.writerow(telemetry_row(plant, applied) + monitor.values)
                 last_recorded_time = plant.time_s
             now = time.monotonic()
             if file and now - last_live_flush >= 0.5:
@@ -121,6 +131,7 @@ def run(config, on_output_ready=None):
                 estimator_log.flush()
                 file.flush()
                 os.fsync(file.fileno())
+                monitor.flush(sync=True)
             if sim["clock"] == "realtime":
                 pace(start, plant.time_s, sim.get("max_realtime_lag_s", 0.25))
             elapsed = max(time.monotonic() - start, 1e-9)
@@ -135,7 +146,9 @@ def run(config, on_output_ready=None):
         # Never serialize a partially advanced plant, nor a new controller
         # command that has not yet been applied to the dynamics.
         if file and not step_in_progress and last_completed_time > last_recorded_time:
-            writer.writerow(telemetry_row(plant, last_applied))
+            if monitor is not None and monitor.station is not None and monitor.recorder.previous[0] != plant.time_s:
+                monitor.update(plant.state()["position_m"], plant.time_s)
+            writer.writerow(telemetry_row(plant, last_applied) + (monitor.values if monitor else []))
         raise
     finally:
         # Save telemetry before touching the subprocess/UART or progress bar:
@@ -151,8 +164,12 @@ def run(config, on_output_ready=None):
                     tqdm.write(f"Telemetry saved to {output}", file=sys.stderr)
         finally:
             try:
-                if estimator_log is not None:
-                    estimator_log.close()
+                try:
+                    if monitor is not None:
+                        monitor.close()
+                finally:
+                    if estimator_log is not None:
+                        estimator_log.close()
             finally:
                 try:
                     if progress is not None:
@@ -162,18 +179,52 @@ def run(config, on_output_ready=None):
                         controller.close()
 
 
+def config_override_args(argv, parser):
+    """Extract dotted options before argparse, including negative numeric values."""
+    remaining, overrides = [], []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            remaining.extend(argv[index:])
+            break
+        option, separator, value = token.partition("=")
+        is_option = option.startswith("--") and "." in option
+        is_assignment = not option.startswith("-") and separator and "." in option
+        if is_option or is_assignment:
+            path = option[2:] if is_option else option
+            if not separator:
+                index += 1
+                if index == len(argv) or argv[index].startswith("--"):
+                    parser.error(f"{option} requires a value")
+                value = argv[index]
+            overrides.append((path, value))
+        else:
+            remaining.append(token)
+        index += 1
+    return remaining, overrides
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="CubeSat SITL/HITL and orbit-only solar simulator")
+    parser = argparse.ArgumentParser(
+        description="CubeSat SITL/HITL and orbit-only solar simulator",
+        epilog="Override YAML values with --parent.child VALUE or --parent.child=VALUE "
+               "(also parent.child=VALUE). Example: --simulation.mode orbit_solar. "
+               "Overrides apply before validation; the config file is unchanged.")
     parser.add_argument("config", help="YAML configuration file")
     parser.add_argument("--live", action="store_true", help="Open the live viewer and wait for its Start simulation button")
     parser.add_argument("--live-port", type=int, default=8765, help="Live viewer localhost port (0 chooses a free port)")
     parser.add_argument("--live-max-rows", type=int, default=20000, help="Retained telemetry rows per stream")
     parser.add_argument("--no-browser", action="store_true", help="Print the viewer URL without opening a browser")
-    args = parser.parse_args(argv)
+    remaining, overrides = config_override_args(list(sys.argv[1:] if argv is None else argv), parser)
+    args = parser.parse_args(remaining)
     if not 0 <= args.live_port <= 65535 or args.live_max_rows < 3:
         parser.error("--live-port must be 0–65535 and --live-max-rows must be >= 3")
     try:
-        config = load_config(args.config)
+        try:
+            config = load_config(args.config, overrides=overrides)
+        except (ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Invalid configuration: {exc}")
         if args.live:
             if not config["simulation"].get("output_csv"):
                 parser.error("--live requires simulation.output_csv in the configuration")

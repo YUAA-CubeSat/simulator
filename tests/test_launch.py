@@ -18,7 +18,8 @@ class LaunchTests(unittest.TestCase):
     def test_direct_scripts_work_outside_repository(self):
         scripts = [ROOT / 'simulator.py', ROOT / 'cubesat_sim/__main__.py',
                    *sorted((ROOT / 'utilities').glob('plot_*.py')),
-                   ROOT / 'utilities/animate_orbit.py', ROOT / 'utilities/live_dashboard.py']
+                   ROOT / 'utilities/animate_orbit.py', ROOT / 'utilities/live_dashboard.py',
+                   ROOT / 'utilities/sweep_inclination.py']
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ)
             env.pop('PYTHONPATH', None)

@@ -12,6 +12,7 @@ import numpy as np
 from tqdm import tqdm
 
 from .config import _vector
+from .ground_passes import PassMonitor, validate_pass_config
 from .power import sunlight_fraction
 from .sun import AU_M, sun_position_eci
 
@@ -45,12 +46,48 @@ def validate_config(config, path):
     sim.setdefault("checkpoint_steps", 1000)
     if type(sim["checkpoint_steps"]) is not int or sim["checkpoint_steps"] < 0:
         raise ValueError("simulation.checkpoint_steps must be a nonnegative integer")
+    element_keys = {"altitude_m", "semi_major_axis_m", "eccentricity", "inclination_deg",
+                    "raan_deg", "argument_of_perigee_deg", "true_anomaly_deg"}
+    if element_keys.intersection(orbit):
+        if "position_m" in orbit or "velocity_m_s" in orbit:
+            raise ValueError("Specify orbital elements or position_m/velocity_m_s, not both")
+        r, v = elements_to_state(orbit, env)
+        config["orbit"] = orbit = {"position_m": r.tolist(), "velocity_m_s": v.tolist()}
     for key in ("position_m", "velocity_m_s"):
+        if key not in orbit:
+            raise ValueError(f"orbit.{key} is required when not using orbital elements")
         orbit[key] = _vector(orbit[key], f"orbit.{key}").tolist()
     KeplerOrbit(config)  # Reject unbound, radial, or Earth-intersecting trajectories.
     if sim.get("output_csv"):
         sim["output_csv"] = str((path.parent / sim["output_csv"]).resolve())
+    validate_pass_config(config, path)
     return config
+
+
+def elements_to_state(orbit, env):
+    """Classical elements at start_utc, referred to the J2000 equator/equinox."""
+    if ("altitude_m" in orbit) == ("semi_major_axis_m" in orbit):
+        raise ValueError("Specify exactly one of orbit.altitude_m and orbit.semi_major_axis_m")
+    keys = ("eccentricity", "inclination_deg", "raan_deg", "argument_of_perigee_deg", "true_anomaly_deg")
+    if any(key not in orbit for key in keys):
+        raise ValueError("Orbital elements require " + ", ".join(keys))
+    e, inc, raan, arg, nu = (float(orbit[key]) for key in keys)
+    a = (float(orbit["semi_major_axis_m"]) if "semi_major_axis_m" in orbit
+         else env["earth_radius_m"] + float(orbit["altitude_m"]))
+    if not np.isfinite([a, e, inc, raan, arg, nu]).all():
+        raise ValueError("Orbital elements must be finite")
+    if not 0 <= e < 1 or not 0 <= inc <= 180:
+        raise ValueError("eccentricity must be in [0, 1) and inclination_deg in [0, 180]")
+    if a * (1 - e) <= env["earth_radius_m"]:
+        raise ValueError("orbit perigee must be above Earth")
+    inc, raan, arg, nu = np.radians([inc, raan % 360, arg % 360, nu % 360])
+    cO, sO, ci, si, cw, sw = np.cos(raan), np.sin(raan), np.cos(inc), np.sin(inc), np.cos(arg), np.sin(arg)
+    p = np.array([cO*cw-sO*sw*ci, sO*cw+cO*sw*ci, sw*si])
+    q = np.array([-cO*sw-sO*cw*ci, -sO*sw+cO*cw*ci, cw*si])
+    semilatus = a * (1 - e*e)
+    r = semilatus / (1 + e*np.cos(nu)) * (np.cos(nu)*p + np.sin(nu)*q)
+    v = np.sqrt(env["earth_mu_m3_s2"] / semilatus) * (-np.sin(nu)*p + (e+np.cos(nu))*q)
+    return r, v
 
 
 class KeplerOrbit:
@@ -116,15 +153,17 @@ def run(config, on_output_ready=None):
     record_every = round(sim["telemetry_period_s"] / dt)
     checkpoint_every = sim.get("checkpoint_steps", 1000)
     output = sim.get("output_csv")
-    file = progress = None
+    file = progress = monitor = None
     row = None
     recorded_time = None
     try:
+        monitor = PassMonitor(config)
+        columns = (*COLUMNS, *monitor.columns)
         if output:
             Path(output).parent.mkdir(parents=True, exist_ok=True)
             file = open(output, "w", newline="", encoding="utf-8")
             writer = csv.writer(file)
-            writer.writerow(COLUMNS)
+            writer.writerow(columns)
         if on_output_ready is not None:
             if file:
                 file.flush()
@@ -132,7 +171,7 @@ def run(config, on_output_ready=None):
         r, v = orbit.state(0)
         power, fraction = solar_sample(config, r, 0)
         energy = 0.0
-        row = [0.0, *r, *v, power, fraction, energy, orbit.period_s]
+        row = [0.0, *r, *v, power, fraction, energy, orbit.period_s, *monitor.update(r, 0)]
         if file:
             writer.writerow(row)
             recorded_time = 0.0
@@ -144,12 +183,13 @@ def run(config, on_output_ready=None):
             r, v = orbit.state(elapsed)
             next_power, next_fraction = solar_sample(config, r, elapsed)
             energy += (power + next_power) * 0.5 * dt / 3600
-            # Preserve both sides of eclipse transitions even with sparse output.
-            transition = (fraction > 0) != (next_fraction > 0)
+            look = monitor.update(r, elapsed)
+            # Preserve both sides of eclipse/pass transitions with sparse output.
+            transition = ((fraction > 0) != (next_fraction > 0)) or monitor.transition
             if file and transition and recorded_time != row[0]:
                 writer.writerow(row)
                 recorded_time = row[0]
-            next_row = [elapsed, *r, *v, next_power, next_fraction, energy, orbit.period_s]
+            next_row = [elapsed, *r, *v, next_power, next_fraction, energy, orbit.period_s, *look]
             row = next_row  # Only publish a fully completed sample to interrupt cleanup.
             power, fraction = next_power, next_fraction
             checkpoint = checkpoint_every > 0 and tick % checkpoint_every == 0
@@ -163,12 +203,13 @@ def run(config, on_output_ready=None):
             if file and checkpoint:
                 file.flush()
                 os.fsync(file.fileno())
+                monitor.flush(sync=True)
             progress.update(1)
             if sim["clock"] == "realtime":
                 remaining = start + elapsed - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)
-        return dict(zip(COLUMNS, row))
+        return dict(zip(columns, row))
     except KeyboardInterrupt:
         if file:
             tqdm.write(f"Telemetry saved to {output}", file=sys.stderr)
@@ -184,5 +225,9 @@ def run(config, on_output_ready=None):
                 finally:
                     file.close()
         finally:
-            if progress is not None:
-                progress.close()
+            try:
+                if monitor is not None:
+                    monitor.close()
+            finally:
+                if progress is not None:
+                    progress.close()

@@ -41,7 +41,7 @@ spacecraft:
     battery_charge_efficiency: 0.95  # bus surplus to stored energy
     max_charge_power_W: 2.6  # charger input limit, after supplying nominal + actuator loads
     # Active cell area, outward body normal, cell electrical efficiency.
-    # Assuem 20% efficiency instead of 30% to account for losses
+    # Assume 25% efficiency instead of 30% to account for losses bsedies conversion efficiency and battery charge efficiency.
     panels:
       - {normal_body: [1, 0, 0], area_m2: 0.0056, efficiency: 0.25}
       - {normal_body: [-1, 0, 0], area_m2: 0.0056, efficiency: 0.25}

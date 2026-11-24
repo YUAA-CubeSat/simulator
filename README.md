@@ -85,6 +85,38 @@ cp config.example.yaml config.yaml
 
 The example executable uses basic B-dot control and keeps the boom retracted. Replace it with your ADCS implementation in any language. The output CSV is written beside the config file.
 
+### Override configuration from the command line
+
+Use `--parent.child VALUE`, `--parent.child=VALUE`, or `parent.child=VALUE` to
+override YAML parameters for one run:
+
+```sh
+.venv/bin/python simulator.py config.example.yaml --simulation.mode sitl --simulation.duration_s 600
+.venv/bin/python simulator.py config.example.yaml --simulation.mode hitl --simulation.clock realtime --hitl.port /dev/ttyUSB0
+.venv/bin/python simulator.py config.orbit_solar.yaml --simulation.mode orbit_solar --orbit.inclination_deg 97.5 --orbit.altitude_m 550000 --ground_station.latitude_deg 45.5 --ground_station.longitude_deg -73.6
+```
+
+Overrides apply **before validation and mode selection**, also with `--live`.
+The original YAML file is unchanged. Repeated paths use the last supplied value;
+relative output paths remain relative to the config file. Switching modes still
+requires all settings needed by the selected mode: for example, `orbit_solar`
+needs `solar`, while SITL/HITL need spacecraft, sensor, and controller settings.
+
+Values use YAML syntax, including numbers, booleans (`true`/`false`), lists,
+mappings, and `null`. Quote lists or values containing spaces for your shell.
+Use zero-based indices to address existing list entries:
+
+```sh
+.venv/bin/python simulator.py config.example.yaml --orbit.angular_rate_rad_s '[0.01, -0.02, 0.03]' --spacecraft.boom.max_length_m 1.5
+.venv/bin/python simulator.py config.example.yaml --spacecraft.solar_charging.panels.0.efficiency 0.28
+```
+
+Missing mapping sections can be added through dotted paths (for example,
+`--ground_station.latitude_deg 45.5 --ground_station.longitude_deg -73.6`).
+List indices must already exist; to replace or extend a list, supply the whole
+list as its value. To force a YAML-looking value to stay a string, include YAML
+quotes inside the shell quotes, such as `--ground_station.name '"true"'`.
+
 ### Windows HITL
 
 HITL uses `pyserial` on Windows, macOS, and Linux (115200 baud by default,
@@ -220,10 +252,134 @@ Run the independent `orbit_solar` mode and its plotter:
 This mode propagates a bound Keplerian orbit in the J2000 frame under spherical
 Earth point-mass gravity. It solves the two-body ellipse directly; it does not
 advance attitude or instantiate Basilisk dynamics, sensors, WMM, SITL, or HITL.
-Only the `simulation`, `orbit` (position and velocity), `environment` (Earth
+Only the `simulation`, `orbit` (orbital elements or position and velocity), `environment` (Earth
 radius, gravitational parameter, Sun radius), and `solar` sections are needed.
 Unbound, radial, and Earth-intersecting orbits are rejected. J2, drag, and
 third-body perturbations are not included.
+
+`config.orbit_solar.yaml` specifies all six orbital elements at
+`simulation.start_utc`, relative to the J2000 equator/equinox:
+
+```yaml
+orbit:
+  altitude_m: 500000.0
+  eccentricity: 0.0
+  inclination_deg: 51.6
+  raan_deg: 0.0
+  argument_of_perigee_deg: 0.0
+  true_anomaly_deg: 0.0
+```
+
+`altitude_m` means **semi-major axis minus configured Earth radius**. For an
+eccentric orbit, it is not the instantaneous altitude or the perigee altitude:
+perigee/apogee altitude is `a * (1 ∓ eccentricity) - earth_radius_m`.
+You can replace `altitude_m` with `semi_major_axis_m`. Inclination is 0–180°;
+eccentricity is in [0, 1). RAAN, argument of perigee, and true anomaly are in
+degrees. Circular or equatorial orbits still require all fields; zero is a
+convenient convention for undefined perigee/node angles. Existing Cartesian
+`position_m` / `velocity_m_s` configs remain supported; do not mix them with
+orbital elements. This element-input option applies to `orbit_solar` mode.
+
+### Ground-location passes (all simulation modes)
+
+Add the following top-level section to any `orbit_solar`, SITL, or HITL config.
+The orbit-solar example already includes it; replace its placeholder coordinates
+with your location. The full-simulation example includes a commented template.
+Omit the section to disable pass tracking.
+
+```yaml
+ground_station:
+  name: My station
+  latitude_deg: 0.0       # Replace: geodetic latitude, north positive
+  longitude_deg: 0.0      # Replace: longitude, east positive / west negative
+  altitude_m: 0.0         # Height above the reference ellipsoid
+  min_elevation_deg: 10.0 # 0 = horizon; higher values restrict usable passes
+  # passes_csv: passes.csv
+```
+
+Both modes append `elevation_deg`, `azimuth_deg`, `slant_range_m`,
+`station_visible` (0/1), and `pass_id` (0 outside a pass) to the usual telemetry.
+Azimuth is clockwise from north, in [0, 360); at exact zenith it is reported as
+zero. Visibility means geometric elevation at or above the configured threshold,
+regardless of sunlight. Initial/final samples and visibility transitions are
+recorded in addition to regular telemetry when tracking is enabled.
+
+Pass summaries are written to `<output_csv stem>_passes.csv`, or the optional
+`ground_station.passes_csv` path (relative to the config). Each row contains
+the pass ID and station name, start/end times in simulation seconds and UTC,
+duration, maximum elevation and its timestamp, and `partial_start`/`partial_end`
+flags. Runs starting or ending in view, including interrupted runs, retain the
+observed partial pass. A run with no passes produces a header-only summary.
+
+Pass detection and peak tracking use every simulation step, independently of
+`telemetry_period_s`. Threshold-crossing times are linearly interpolated between
+steps; maxima are sampled, not interpolated. Reduce `step_s` to improve accuracy
+and avoid missing brief passes entirely between samples. For a partial pass,
+the duration and maximum describe only the observed interval.
+
+Look angles use geodetic coordinates with WGS84 flattening and the configured
+Earth equatorial radius, rotated from J2000 using the same sidereal-time and
+precession model as the magnetic environment. UTC approximates UT1; nutation,
+polar motion, terrain, and atmospheric refraction are omitted. These are
+geometric simulation predictions, not precision operational pass forecasts;
+the orbit model also omits J2 and drag. The local-horizon calculation follows
+the observer-to-satellite geometry described in
+[CelesTrak's orbital coordinate systems reference](https://www.celestrak.org/columns/v02n02/).
+
+### Compare passes across inclinations
+
+Use `utilities/sweep_inclination.py` with an orbital-element config and a
+configured ground station. Supply individual angles or an ascending range:
+
+```sh
+.venv/bin/python utilities/sweep_inclination.py config.orbit_solar.yaml --inclinations 30 45 51.6 60 90 97.5 --output-dir plots/inclination_sweep
+.venv/bin/python utilities/sweep_inclination.py config.orbit_solar.yaml --inclination-range 0 180 10 --simulation.duration_s 604800 --ground_station.latitude_deg 45.5 --ground_station.longitude_deg -73.6 --ground_station.min_elevation_deg 10 --output-dir plots/weekly_sweep
+```
+
+`--inclination-range START STOP STEP` includes STOP if STEP lands on it.
+The utility runs sequentially in `orbit_solar` mode with simulated time, keeping
+the remaining orbital elements, epoch, duration, and station settings constant.
+It accepts the same dotted config overrides as `simulator.py`; the sweep controls
+mode, clock, inclination, and output paths. Cartesian orbit inputs must first be
+replaced with the six orbital elements. No ADCS or hardware controller is run.
+
+The output directory contains:
+
+- `passes.csv`: all passes, with an added `inclination_deg` column. Pass IDs are
+  local to each inclination; use both columns to identify a pass.
+- `summary.csv`: one row per inclination, including zero-pass runs, with pass
+  count, complete-pass count, total observed time in view, highest and mean peak
+  elevation, simulated duration, and the corresponding run directory. Elevation
+  statistics are blank if there were no passes. Counts and duration include
+  partial passes; the complete-pass count excludes them.
+- One directory per inclination containing `telemetry.csv`, `passes.csv`, and
+  the effective `config.yaml` (normalized to Cartesian initial state).
+
+Choose a new or empty output directory for each sweep; existing results are not
+overwritten. All configurations are validated before runs start. Aggregates are
+flushed after each completed run. Ctrl+C retains completed aggregate rows and
+the interrupted run's partial files in its directory; that unfinished run is
+not included in the aggregates. The source config is never modified.
+
+Plot one dot per pass, with inclination on the x axis and maximum elevation on
+the y axis, using the combined **`passes.csv`**:
+
+```sh
+.venv/bin/python utilities/plot_inclination_sweep.py plots/inclination_sweep/passes.csv --show
+```
+
+The default output is `plots/inclination_sweep_elevation.png`; use `-o` to choose
+another path or format (PNG, PDF, SVG). All passes, including partial passes,
+are plotted at their actual values without averaging or horizontal jitter.
+Dot colors show pass duration in minutes, using the labeled color bar (dark
+purple for shorter passes, yellow for longer passes). Partial-pass durations
+cover only the observed portion. The plot automatically reads
+`summary.csv` beside the passes CSV to keep every simulated inclination on the
+x-axis, including angles with no dots. Use `--summary PATH` if the summary is
+stored elsewhere. Without a summary, only inclinations present in the pass data
+can be shown.
+
+### Solar energy calculation
 
 Solar generation uses the existing time-varying solar ephemeris, inverse-square
 irradiance, and finite-disk Earth eclipse model (including penumbra).

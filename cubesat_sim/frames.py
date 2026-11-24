@@ -1,4 +1,4 @@
-"""Pure NumPy J2000/mean-of-date frame rotations (IAU 1976 precession)."""
+"""Pure NumPy J2000/mean-of-date/Earth-fixed rotations (IAU 1976/1982)."""
 
 import numpy as np
 
@@ -31,5 +31,27 @@ def precession_dcm(days_since_j2000):
     b, db = _ry(angles[2], rates[2])
     c, dc = _rz(-angles[0], -rates[0])
     return a @ b @ c, da @ b @ c + a @ db @ c + a @ b @ dc
+
+
+def mean_sidereal_angle(days_since_j2000):
+    """Greenwich mean sidereal angle [rad] and its rate [rad/s], UT1 ≈ UTC."""
+    t = days_since_j2000 / 36525.0
+    # Sidereal seconds minus UT, with the J2000 noon offset. Reduce the
+    # diurnal term before evaluating trig functions to retain time resolution.
+    seconds = (24110.54841 - DAY_S / 2 + 8640184.812866 * t
+               + 0.093104 * t**2 - 6.2e-6 * t**3
+               + (days_since_j2000 % 1) * DAY_S)
+    angle = (seconds * (2 * np.pi / DAY_S)) % (2 * np.pi)
+    rate = (2 * np.pi / DAY_S) * (
+        1 + (8640184.812866 + 2 * 0.093104 * t - 3 * 6.2e-6 * t**2) / CENTURY_S)
+    return angle, rate
+
+
+def earth_fixed_dcm(days_since_j2000):
+    """Return C_PN and its derivative: r_Earth_fixed = C_PN @ r_J2000."""
+    rotation, rotation_dot = _rz(*mean_sidereal_angle(days_since_j2000))
+    precession, precession_dot = precession_dcm(days_since_j2000)
+    return (rotation @ precession,
+            rotation_dot @ precession + rotation @ precession_dot)
 
 

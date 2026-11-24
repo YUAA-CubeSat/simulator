@@ -53,6 +53,16 @@ spacecraft:
     max_length_m: 1.0
     max_speed_m_s: 0.05
 
+# Optional pass tracking, available in SITL/HITL as well as orbit_solar.
+# Uncomment and replace these coordinates with your observing location.
+# ground_station:
+#   name: My station
+#   latitude_deg: 0.0
+#   longitude_deg: 0.0       # East positive / west negative
+#   altitude_m: 0.0         # Geodetic height above reference ellipsoid
+#   min_elevation_deg: 0.0
+#   passes_csv: passes.csv  # Default: <telemetry stem>_passes.csv
+
 environment:
   sun_radius_m: 6.957e8     # finite solar disk for umbra/penumbra
   earth_radius_m: 6378137.0

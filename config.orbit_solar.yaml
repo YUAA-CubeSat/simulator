@@ -1,16 +1,31 @@
 simulation:
   mode: orbit_solar
   clock: simulated
-  start_utc: "2026-09-18T00:00:00Z"
-  duration_s: 86400.0
+  start_utc: "2027-08-18T00:00:00Z"
+  duration_s: 25920000
   step_s: 10.0
   telemetry_period_s: 60.0
   checkpoint_steps: 1000
   output_csv: orbit_solar.csv
 
 orbit:
-  position_m: [6878137.0, 0.0, 0.0]
-  velocity_m_s: [0.0, 7612.6, 0.0]
+  # J2000 orbital elements at simulation.start_utc.
+  altitude_m: 500000.0       # semi-major axis minus Earth radius; circular altitude when e=0
+  # semi_major_axis_m: 6878137.0  # Alternative to altitude_m; specify only one.
+  eccentricity: 0.07
+  inclination_deg: 51.6
+  raan_deg: 0.0
+  argument_of_perigee_deg: 0.0
+  true_anomaly_deg: 0.0
+
+ground_station:
+  name: YUAA     # Replace with your observing location.
+  # 41°18'57.35"N 72°55'17.80"W 31 m 
+  latitude_deg: 41.315931        # Geodetic latitude, north positive.
+  longitude_deg: -72.921611        # East positive; west negative.
+  altitude_m: 31.0           # Height above the reference ellipsoid.
+  min_elevation_deg: 0.0    # Pass threshold above the local horizon.
+  # passes_csv: orbit_solar_passes.csv  # Default: <output_csv stem>_passes.csv
 
 environment:
   earth_radius_m: 6378137.0
@@ -21,6 +36,6 @@ solar:
   # Assumed projected collecting area, independent of orientation.
   # Example: 0.06 m² total one-sided panel area / 4 for an isotropic average.
   effective_area_m2: 0.015
-  efficiency: 0.30
+  efficiency: 0.25
   conversion_efficiency: 0.95
   irradiance_W_m2_at_1au: 1361.0

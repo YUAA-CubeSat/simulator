@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import math
+import re
 import numpy as np
 import yaml
 
@@ -19,12 +20,46 @@ def _vector(value, name, unit=False):
     return a
 
 
-def load_config(path):
+def apply_overrides(config, overrides):
+    """Apply ordered dotted-path YAML values to the raw configuration in memory."""
+    for path, raw in overrides:
+        parts = path.split(".")
+        if len(parts) < 2 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*|[0-9]+", p) for p in parts):
+            raise ValueError(f"Invalid override path {path!r}; use parent.child")
+        try:
+            value = yaml.safe_load(raw)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Invalid YAML value for {path}: {exc}") from exc
+        # Epochs are strings throughout the simulator, even when YAML recognizes dates.
+        if isinstance(value, date):
+            value = raw
+        node = config
+        for index, part in enumerate(parts):
+            last = index == len(parts) - 1
+            if isinstance(node, dict):
+                if last:
+                    node[part] = value
+                else:
+                    if part not in node:
+                        node[part] = {}
+                    node = node[part]
+            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                if last:
+                    node[int(part)] = value
+                else:
+                    node = node[int(part)]
+            else:
+                raise ValueError(f"Cannot apply override {path}: {'.'.join(parts[:index+1])} "
+                                 "is not a mapping key or an existing list index")
+
+
+def load_config(path, overrides=None):
     path = Path(path).resolve()
     with path.open(encoding="utf-8") as f:
         c = yaml.safe_load(f)
     if not isinstance(c, dict):
         raise ValueError("Configuration must be a YAML mapping")
+    apply_overrides(c, overrides or ())
     if c.get("simulation", {}).get("mode") == "orbit_solar":
         from .orbit_solar import validate_config
         return validate_config(c, path)
@@ -192,4 +227,6 @@ def load_config(path):
         sitl["cwd"] = str(path.parent)
     if s.get("output_csv"):
         s["output_csv"] = str((path.parent / s["output_csv"]).resolve())
+    from .ground_passes import validate_pass_config
+    validate_pass_config(c, path)
     return c
