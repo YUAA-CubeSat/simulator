@@ -29,7 +29,7 @@ def format_message(kind, values):
         return prefix + ' ' + vector('omega', values[1:], 1e6, 'rad/s')
     if kind == wire.S:
         return prefix + f" valid={values[1]} " + vector('sun', values[2:], 32767, '(unitless)')
-    return prefix + f" soc={values[1] / 10:.1f}% power={values[2] / 1000:.3f} W"
+    return prefix + f" voltage={values[1] / 1000:.3f} V power={values[2] / 1000:.3f} W"
 
 
 class ProtocolRxLogger:

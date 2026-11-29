@@ -143,10 +143,10 @@ class SimulatorTests(unittest.TestCase):
                 calls["step"] += 1
                 return np.zeros(3), 0.0
 
-            def battery(self, time_s, soc, power_W):
+            def battery(self, time_s, voltage_V, power_W):
                 test.assertEqual(time_s, calls["step"])
                 if time_s == 0:
-                    test.assertEqual(soc, 0.8)
+                    test.assertEqual(voltage_V, 4.0)
                     test.assertEqual(power_W, 0)
                 calls["battery"] += 1
 
@@ -195,7 +195,7 @@ class SimulatorTests(unittest.TestCase):
             controller.accelerometers(1.0, [0.001, -0.0005, 0.00025], [-0.0004, 0.0009, -0.0001])
             controller.gyroscope(1.0, [0.01, -0.02, 0.015])
             controller.sun(1.0, [1, 0, 0])
-            controller.battery(1.0, 0.8, -0.75)
+            controller.battery(1.0, 4.0, -0.75)
             dipole, boom = controller.step(7, 1.0, 1.0)
             self.assertEqual(lines[0], "M 1000 0 10000 0 -10000")
             self.assertEqual(lines[1], "M 1000 1 0 20000 0")
@@ -203,7 +203,7 @@ class SimulatorTests(unittest.TestCase):
             self.assertEqual(lines[3], "C 1000 1 -400 900 -100")
             self.assertEqual(lines[4], "G 1000 10000 -20000 15000")
             self.assertEqual(lines[5], "S 1000 1 32767 0 0")
-            self.assertEqual(lines[6], "B 1000 800 -750")
+            self.assertEqual(lines[6], "B 1000 4000 -750")
             self.assertEqual(lines[7], "T 7 1000 1000")
             self.assertAlmostEqual(dipole[0], 0.1)
             self.assertAlmostEqual(dipole[2], -0.1)

@@ -42,6 +42,7 @@ class PowerTests(unittest.TestCase):
                     path.write_text(yaml.safe_dump(self.config))
                     plant = Plant(load_config(path))
                     self.assertAlmostEqual(plant.power.battery_soc, soc)
+                    self.assertAlmostEqual(plant.power.battery_voltage_V, 3.2 + soc)
                     self.assertAlmostEqual(plant.power.battery_energy_Wh, 12 * soc)
                     self.assertEqual(plant.power.battery_power_W, 0)
                     self.assertEqual(plant.power.unserved_energy_Wh, 0)
@@ -260,10 +261,11 @@ class PowerTests(unittest.TestCase):
                 plant = run(self.config)
                 updates = controller.return_value.battery.call_args_list
                 self.assertEqual(len(updates), 2)
-                self.assertEqual(updates[0].args, (0, 0.35, 0))
-                time_s, soc, power_W = updates[1].args
+                self.assertEqual(updates[0].args[::2], (0, 0))
+                self.assertAlmostEqual(updates[0].args[1], 3.55)
+                time_s, voltage_V, power_W = updates[1].args
                 self.assertEqual(time_s, 1)
-                self.assertAlmostEqual(soc, (3.5 - 1.5 / 3600) / 10)
+                self.assertAlmostEqual(voltage_V, 3.2 + (3.5 - 1.5 / 3600) / 10)
                 self.assertAlmostEqual(power_W, -1.5)
             with path.open() as file:
                 rows = list(csv.DictReader(file))

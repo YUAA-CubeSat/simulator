@@ -15,7 +15,7 @@ class ProtocolLogTests(unittest.TestCase):
              'G time=1.000 s omega=[0.010000, -0.020000, 0.000001] rad/s'),
             (wire.S, [1000, 1, 32767, 0, -32767],
              'S time=1.000 s valid=1 sun=[1.000000, 0.000000, -1.000000] (unitless)'),
-            (wire.B, [1000, 800, -750], 'B time=1.000 s soc=80.0% power=-0.750 W'),
+            (wire.B, [1000, 4000, -750], 'B time=1.000 s voltage=4.000 V power=-0.750 W'),
             (wire.T, [100, 1000, 10], 'T tick=100 time=1.000 s period=0.010 s'),
             (wire.A, [100, 100000, 0, -100000, 500, 1000, 1, 10000, -20000, 15000],
              'A tick=100 m=[0.100000, 0.000000, -0.100000] A*m^2 boom=0.500 m '

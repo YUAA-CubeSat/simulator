@@ -162,10 +162,10 @@ class _BinaryController:
         values = [wire.quantize(x, 32767) for x in vector] if vector is not None else [0, 0, 0]
         self._sensor(wire.S, [wire.quantize(time_s, 1000), int(vector is not None), *values])
 
-    def battery(self, time_s, soc, power_W):
-        if not 0 <= soc <= 1:
-            raise ValueError("battery SOC must be in [0, 1]")
-        self._sensor(wire.B, [wire.quantize(time_s, 1000), wire.quantize(soc, 1000), wire.quantize(power_W, 1000)])
+    def battery(self, time_s, voltage_V, power_W):
+        if not 3.2 <= voltage_V <= 4.2:
+            raise ValueError("battery voltage must be in [3.2, 4.2] V")
+        self._sensor(wire.B, [wire.quantize(time_s, 1000), wire.quantize(voltage_V, 1000), wire.quantize(power_W, 1000)])
 
     def step(self, tick, time_s, dt_s):
         if self.exchange == "autonomous":

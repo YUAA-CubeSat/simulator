@@ -11,12 +11,12 @@ static double previous_mag[3], current_mag[3], previous_time, current_time;
 static int have_current, have_previous;
 static double sun_body[3];
 static int sun_valid;
-static double battery_soc, battery_power_W;
+static double battery_voltage_V, battery_power_W;
 
-void adcs_battery(double time_s, double soc, double power_W)
+void adcs_battery(double time_s, double voltage_V, double power_W)
 {
     (void)time_s;
-    battery_soc = soc;
+    battery_voltage_V = voltage_V;
     battery_power_W = power_W;
 }
 
@@ -64,7 +64,7 @@ int adcs_step(double time_s, double dt_s, double dipole_Am2[3], double *boom_len
     (void)sun_valid;
     (void)sun_body;
     /* Available for power-aware control; this example keeps B-dot unchanged. */
-    (void)battery_soc;
+    (void)battery_voltage_V;
     (void)battery_power_W;
     if (!dipole_Am2 || !boom_length_m) return 1;
     for (int i = 0; i < 3; ++i) {

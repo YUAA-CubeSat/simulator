@@ -55,6 +55,11 @@ class PowerSystem:
         self.curtailed_energy_Wh = 0.0
 
     @property
+    def battery_voltage_V(self):
+        """Provisional linear terminal voltage: empty 3.2 V, full 4.2 V."""
+        return 3.2 + self.battery_soc
+
+    @property
     def battery_soc(self):
         return self.battery_energy_Wh / self.capacity_Wh
 

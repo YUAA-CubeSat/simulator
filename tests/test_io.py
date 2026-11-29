@@ -50,9 +50,9 @@ assert input() == 'G 1000 10000 -20000 15000'
 assert input() == 'G 1125 1 2 -2'
 assert input() == 'S 1000 1 32767 0 0'
 assert input() == 'S 1000 0 0 0 0'
-assert input() == 'B 1000 800 -1250'
-assert input() == 'B 1125 1000 2500'
-assert input() == 'B 1250 0 0'
+assert input() == 'B 1000 4000 -1250'
+assert input() == 'B 1125 4200 2500'
+assert input() == 'B 1250 3200 0'
 assert input() == 'T 7 1000 1000'
 reply=frame('A 7 100000 0 -100000 400')
 sys.stdout.buffer.write(reply[:8]); sys.stdout.buffer.flush()
@@ -67,9 +67,9 @@ print('A 8 0 0 0 0', flush=True)
         controller.gyroscope(1.125, [0.5e-6, 1.5e-6, -1.5e-6])
         controller.sun(1, [1, 0, 0])
         controller.sun(1, None)
-        controller.battery(1, 0.8, -1.25)
-        controller.battery(1.125, 1, 2.5)
-        controller.battery(1.25, 0, 0)
+        controller.battery(1, 4.0, -1.25)
+        controller.battery(1.125, 4.2, 2.5)
+        controller.battery(1.25, 3.2, 0)
         dipole, boom = controller.step(7, 1, 1)
         np.testing.assert_allclose(dipole, [0.1, 0, -0.1])
         self.assertEqual(boom, 0.4)
@@ -158,10 +158,10 @@ print('A 0 0 0 0 0', flush=True)
                 controller.accelerometers(0, [0.001, -0.0005, 0], [0, 0.002, 0])
                 controller.gyroscope(0, [0.01, -0.02, 0.015])
                 controller.sun(0, None)
-                controller.battery(0, 0.8, 0)
+                controller.battery(0, 4.0, 0)
                 np.testing.assert_array_equal(controller.step(0, 0, 1)[0], [0, 0, 0])
                 controller.magnetometers(1, [1e-6, -1e-6, 0], [9e-5, 8e-5, 7e-5], [-1e-4, 0, 0])
-                controller.battery(1, 0.799, -0.5)
+                controller.battery(1, 3.999, -0.5)
                 dipole, boom = controller.step(1, 1, 1)
                 np.testing.assert_allclose(dipole, [-0.1, 0.1, 0])
                 self.assertEqual(boom, 0)

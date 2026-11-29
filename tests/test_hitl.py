@@ -27,6 +27,21 @@ class HitlTests(unittest.TestCase):
         self.addCleanup(controller.close)
         return controller
 
+    def test_battery_voltage_units_bounds_and_firmware_vector(self):
+        from pathlib import Path
+        from cubesat_sim import protocol as wire
+        c = self.controller()
+        for volts, mv in [(3.2, 3200), (3.7, 3700), (4.0, 4000), (4.2, 4200)]:
+            c.pending.clear()
+            c.battery(1, volts, -0.75)
+            self.assertEqual(wire.decode(bytes(c.pending[:-1])), (wire.B, [1000, mv, -750]))
+        for volts in [0.8, 3.199, 4.201, float('nan'), float('inf')]:
+            with self.assertRaises(ValueError):
+                c.battery(1, volts, 0)
+        vector = Path(__file__).resolve().parents[2] / 'hitl-platform/tests/battery-vector.txt'
+        if vector.exists():
+            self.assertEqual(bytes.fromhex(vector.read_text()), wire.encode(wire.B, [1000, 4000, -750]))
+
     def test_partial_reply_estimate_and_legacy(self):
         received = []
         c = self.controller(on_receive=received.append)

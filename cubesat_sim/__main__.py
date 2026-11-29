@@ -32,7 +32,7 @@ def telemetry_row(plant, applied):
     power = plant.power
     return [plant.time_s, *state["position_m"], *state["angular_rate_rad_s"], plant.boom_length,
             inertia[0, 0], inertia[1, 1], inertia[2, 2], *applied, *plant.magnetic_field_n(), *state["attitude_mrp"],
-            power.battery_energy_Wh, power.battery_soc, power.solar_power_W, power.magnetorquer_power_W,
+            power.battery_energy_Wh, power.battery_soc, power.battery_voltage_V, power.solar_power_W, power.magnetorquer_power_W,
             power.battery_power_W, power.sunlight_fraction, power.unserved_power_W, power.unserved_energy_Wh,
             power.solar_energy_Wh, power.magnetorquer_energy_Wh, power.charging_loss_Wh, power.curtailed_energy_Wh,
             power.nominal_power_W, power.nominal_energy_Wh]
@@ -65,7 +65,7 @@ def run(config, on_output_ready=None):
             file = open(output, "w", newline="", encoding="utf-8")
             writer = csv.writer(file)
             writer.writerow(["time_s", "x_m", "y_m", "z_m", "wx_rad_s", "wy_rad_s", "wz_rad_s", "boom_length_m", "Ixx_kg_m2", "Iyy_kg_m2", "Izz_kg_m2", "mx_Am2", "my_Am2", "mz_Am2", "Bx_T", "By_T", "Bz_T", "sigma_BN_x", "sigma_BN_y", "sigma_BN_z",
-                             "battery_energy_Wh", "battery_soc", "solar_power_W", "magnetorquer_power_W", "battery_power_W", "sunlight_fraction", "unserved_power_W", "unserved_energy_Wh",
+                             "battery_energy_Wh", "battery_soc", "battery_voltage_V", "solar_power_W", "magnetorquer_power_W", "battery_power_W", "sunlight_fraction", "unserved_power_W", "unserved_energy_Wh",
                              "solar_energy_Wh", "magnetorquer_energy_Wh", "charging_loss_Wh", "curtailed_energy_Wh",
                              "nominal_power_W", "nominal_energy_Wh", *monitor.columns])
         if output:
@@ -104,7 +104,7 @@ def run(config, on_output_ready=None):
                 controller.sun(t, sensors.sun(plant))
             estimate = None
             if tick % periods["control_period_s"] == 0:
-                controller.battery(t, plant.power.battery_soc, plant.power.battery_power_W)
+                controller.battery(t, plant.power.battery_voltage_V, plant.power.battery_power_W)
                 applied, boom_target = controller.step(tick, t, sim["control_period_s"])
                 estimate = getattr(controller, "estimate", None)
             if estimator_log:

@@ -450,7 +450,7 @@ USB RX: A tick=100 m=[0.100000, 0.000000, -0.100000] A*m^2 boom=0.500 m E1 time=
 
 Times/periods are seconds, dipoles are A·m², boom targets are meters, and rates
 are rad/s. The formatter also supports magnetic fields in µT, accelerations in
-m/s², unitless Sun vectors, battery SOC in percent, and battery power in watts.
+m/s², unitless Sun vectors, battery voltage in volts, and battery power in watts.
 Tick numbers, sensor IDs, and validity flags remain integers. RX normally contains
 A replies; enabling logging does not add TX logging. Invalid frames show an error
 and bounded hexadecimal preview rather than misleading decoded values. Incomplete
@@ -612,7 +612,7 @@ approximated by that step's average power.
 This is **power tracking only**: at empty, unmet demand is accumulated while
 commanded actuator dynamics continue. There is no brownout, controller reset, or
 automatic actuator shutdown. Battery state is available as `plant.power` and in
-CSV telemetry; the SITL/HITL `B` message sends state of charge and net battery power before each control request.
+CSV telemetry; the SITL/HITL `B` message sends terminal voltage and net battery power before each control request.
 
 Other components can be represented collectively by the constant nominal load.
 Individual activity-dependent draws from avionics, radio, payload, sensors,
@@ -632,6 +632,7 @@ The following columns are appended to the existing CSV:
 | --- | --- |
 | `battery_energy_Wh` | Stored energy at the row timestamp. |
 | `battery_soc` | Stored energy / capacity, from 0 to 1. |
+| `battery_voltage_V` | Provisional linear voltage: `3.2 + battery_soc` V (3.2 V empty, 4.2 V full). |
 | `solar_power_W` | Available solar bus power, after conversion losses. |
 | `magnetorquer_power_W` | Total actuator electrical demand. |
 | `nominal_power_W` | Constant configured background electrical demand. |
@@ -1053,3 +1054,7 @@ sensors in AMG/GYRONLY mode; it does not calculate BNO055 fusion outputs.
 The C example passes both IDs to its gyroscope callback. Current OBC/YUAA control
 algorithms use gyro 0 only. Rebuild these endpoints to accept the indexed G layout
 before running the updated configs.
+
+Battery callback `battery(time_s, voltage_V, power_W)` and the example
+`adcs_battery` now take volts. Binary B carries unsigned millivolts rather than
+SOC permille; rebuild/update legacy SITL/HITL peers together. See PROTOCOL.md.

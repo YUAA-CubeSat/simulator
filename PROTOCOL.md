@@ -38,7 +38,7 @@ and remain in the sensor frame; calibration/fusion still belongs to firmware.
 | G | 2 | time_ms:u32, sensor_id:u8, angular_rate_xyz:3×i24 | 14 | 19 |
 | G (legacy) | 2 | time_ms:u32, angular_rate_xyz:3×i24 | 13 | 18 |
 | S | 3 | time_ms:u32, valid:u8, sun_xyz:3×i16 | 11 | 16 |
-| B | 4 | time_ms:u32, soc_permille:u16, power_mW:i32 | 10 | 15 |
+| B | 4 | time_ms:u32, voltage_mV:u16, power_mW:i32 | 10 | 15 |
 | T | 5 | tick:u32, time_ms:u32, period_ms:u16 | 10 | 15 |
 | A | 6 | tick:u32, dipole_xyz:3×i24, boom_mm:u16, rate_time_ms:u32, rate_valid:u8, rate_xyz:3×i24 | 29 | 34 |
 
@@ -53,7 +53,7 @@ the representable range cause a host error rather than wrapping or saturating.
 - Dipole: 1 µA·m²/LSB, approximately ±8.3886 A·m². Actuator limits remain lower.
 - Boom: absolute extension in millimetres, 0…65535; not an increment.
 - Sun: signed integer scaled by 32767; `valid` is 0 or 1. Invalid vectors are zero.
-- Battery: SOC 0…1000 permille. Signed mW is net battery power: positive charging,
+- Battery: terminal voltage 3200…4200 mV (provisional linear model: V = 3.2 + SOC, SOC in [0, 1]). Signed mW is net battery power: positive charging,
   negative discharging. Power describes the last completed dynamics step.
 - M/C IDs are zero-based, separate namespaces; firmware rejects IDs beyond its
   configured capacity. The wire supports 256 IDs per sensor family.
@@ -164,3 +164,8 @@ The sensor-hitl BNO055 emulator routes IDs 0/1 to 0x28/0x29. Existing OBC/YUAA
 controllers have a single gyro cache and intentionally accept only ID 0; secondary
 frames do not change primary data or freshness. The C Wire_Encode helper continues
 to emit legacy G frames; Wire_Feed accepts both lengths.
+
+Battery migration: B retains its type, size and CRC framing, but its second field
+is now millivolts, not SOC permille. Update/rebuild both peers together; legacy
+SOC-based firmware adapters are incompatible. Internal energy accounting and
+CSV `battery_soc` remain available; CSV also includes `battery_voltage_V`.
