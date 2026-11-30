@@ -68,25 +68,9 @@ class _BinaryController:
         data = self._read_available()
         if data and self.on_receive is not None:
             self.on_receive(data)
-        for byte in data:
-            if byte:
-                if not self.rx_discard:
-                    self.buffer.append(byte)
-                    if len(self.buffer) > wire.MAX_FRAME:
-                        self.buffer.clear(); self.rx_discard = True
-                        self.rx_frame_errors += 1
-                continue
-            if self.rx_discard:
-                self.rx_discard = False
-                continue
-            if not self.buffer:
-                continue
-            packet = bytes(self.buffer); self.buffer.clear()
-            try:
-                kind, values = wire.decode(packet)
-            except ValueError:
-                self.rx_frame_errors += 1
-                continue
+        for kind, values in self._frames(data):
+            if kind == wire.N:
+                continue  # Antenna status never renews the actuator watchdog.
             if kind != wire.U:
                 raise ValueError("autonomous exchange requires U actuator frames; check firmware clock mode")
             seq, mx, my, mz, boom, epoch, valid, wx, wy, wz, local_ms, sync_tick, host_ms, sync_local, synced = values
@@ -118,6 +102,29 @@ class _BinaryController:
                                f"invalid_frames={self.rx_frame_errors}, timeout_s={self.timeout:g})")
         self.estimate = self.stream_estimate
         return self.stream_command
+
+    def _frames(self, data):
+        """Bounded, resynchronizing parser shared by startup and streaming."""
+        for byte in data:
+            if byte:
+                if not self.rx_discard:
+                    self.buffer.append(byte)
+                    if len(self.buffer) > wire.MAX_FRAME:
+                        self.buffer.clear(); self.rx_discard = True
+                        self.rx_frame_errors += 1
+                continue
+            if self.rx_discard:
+                self.rx_discard = False
+                continue
+            if not self.buffer:
+                continue
+            packet = bytes(self.buffer); self.buffer.clear()
+            try:
+                decoded = wire.decode(packet)
+            except ValueError:
+                self.rx_frame_errors += 1
+                continue
+            yield decoded
 
     def _send(self, data):
         deadline = time.monotonic() + self.timeout
@@ -185,6 +192,8 @@ class _BinaryController:
                 if not packet:
                     continue
                 kind, values = wire.decode(packet)
+                if kind == wire.N:
+                    continue
                 if kind != wire.A or values[0] != (tick & 0xffffffff):
                     raise ValueError("invalid actuator message or tick mismatch")
                 _, mx, my, mz, boom, epoch, valid, wx, wy, wz = values
@@ -317,6 +326,37 @@ class HitlController(_BinaryController):
             raise
         self.buffer = bytearray()
         self.pending = bytearray()
+
+    def wait_for_antenna_deployment(self):
+        """Wait without a deadline for all four normal-mode doors to open.
+
+        No physics, T anchors or actuator watchdog runs during this phase.
+        Connect before deployment: status changes are not replayed.
+        Ctrl-C and transport failures still propagate normally.
+        """
+        while True:
+            try:
+                data = self._read(0.25)
+            except TimeoutError:
+                continue
+            if self.on_receive is not None:
+                self.on_receive(data)
+            deployed = False
+            for kind, values in self._frames(data):
+                if kind == wire.N:
+                    _, status, heaters, elapsed, switches = values
+                    deployed |= (status & 0xfc == 0xf0 and status & 3 != 3
+                                 and switches == 0xff)
+            if deployed:
+                # Drop pre-start actuator fragments; only our new T anchors count.
+                self.buffer.clear()
+                self.rx_discard = False
+                self.stream_started = None
+                self.last_stream_rx = None
+                self.last_stream_sequence = None
+                self.next_sync = None
+                self.syncs.clear()
+                return
 
     def _write(self, data, remaining):
         try:

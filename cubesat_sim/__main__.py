@@ -79,6 +79,10 @@ def run(config, on_output_ready=None):
             config["hitl"], on_receive=ProtocolRxLogger(lambda line: tqdm.write(line, file=sys.stderr))
             if config["hitl"].get("log_usb_rx", False) else None
         )
+        if sim["mode"] == "hitl":
+            tqdm.write("Waiting for antenna deployment (no timeout; Ctrl-C to cancel)...", file=sys.stderr)
+            controller.wait_for_antenna_deployment()
+            tqdm.write("Antenna deployed; starting simulation and UART watchdog.", file=sys.stderr)
         if monitor.station is not None:
             monitor.update(plant.state()["position_m"], plant.time_s)
             if file:

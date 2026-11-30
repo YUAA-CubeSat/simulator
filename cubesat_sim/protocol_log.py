@@ -7,6 +7,11 @@ def format_message(kind, values):
     def vector(name, components, scale, unit):
         return f"{name}=[" + ', '.join(f'{x / scale:.6f}' for x in components) + f"] {unit}"
 
+    if kind == wire.N:
+        local, status, heaters, elapsed, switches = values
+        return (f"N antenna local={local} ms doors=0x{status >> 4:x} "
+                f"test_mode={bool(status & 4)} algorithm={status & 3} "
+                f"heaters=0x{heaters:02x} timer={elapsed} s switches=0x{switches:02x}")
     if kind == wire.U:
         command = format_message(wire.A, values[:10]).replace('A tick=', 'U sequence=', 1)
         local, token, host, anchor, valid = values[10:]

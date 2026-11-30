@@ -2,7 +2,7 @@
 
 This is the shared simulator ↔ YUAA development board ↔ OBC wire contract.
 It replaces the ASCII line protocol completely. Upgrade both endpoints together;
-there is no automatic fallback or negotiation. `M/C/G/S/B/T/A/U` below are names
+there is no automatic fallback or negotiation. `M/C/G/S/B/T/A/U/N` below are names
 for numeric identifiers, **not transmitted ASCII characters**.
 
 ## Framing
@@ -63,6 +63,38 @@ the representable range cause a host error rather than wrapping or saturating.
   zero and all three rate components zero. Estimated rates are inertial angular
   velocity expressed in body axes. The preserved controller only estimates rates
   in pointing mode, so invalid telemetry during detumbling/deployment is expected.
+
+## HITL antenna status extension (N)
+
+The v1 type space is full. `N` uses header **0x10** (version 2, type 0);
+all existing messages keep their original v1 headers and payloads. No other v2
+types are defined. The same COBS framing and CRC apply. This extension is for
+hitl-platform → simulator only; the v1-only C/SITL endpoints are unchanged.
+
+Payload: `local_ms:u32, status:u8, heaters:u8, timer_s:u8, switches:u8`
+(8 payload bytes; 13 bytes including header, CRC, COBS and delimiter).
+The four status bytes are the EnduroSat UHF Antenna III direct I²C read reply:
+
+- Status: bits 7–4 are doors 4–1 (1=open), bit 3 reserved zero, bit 2 test mode,
+  bits 1–0 algorithm (0=off, 1=algorithm 1, 2=algorithm 2).
+- Heaters: bits 7–4 primary heaters 4–1, bits 3–0 backup heaters 4–1.
+- Timer: elapsed seconds for the active rod; zero when idle in this emulator.
+- Switches: paired bits 1–0 for rod 1, 3–2 for rod 2, etc.; both bits must be
+  set for that rod to be open.
+
+HITL sends its initial status and subsequent changes independently of T anchors
+or valid magnetorquer inputs. There is no periodic replay: **start the simulator
+and wait for its waiting message before antenna deployment**. Reset HITL to
+return the modeled doors to closed for a new run.
+
+The simulator holds simulation time at zero and listens indefinitely until a
+CRC-valid N indicates all four doors and all eight switches open in normal
+mode. Partial deployment and test mode do not start the simulation. Ctrl-C
+cancels the wait; serial disconnection remains an error. No sensor traffic,
+T anchors, or actuator watchdog runs while waiting. After deployment it starts
+physics, real-time pacing, sensor traffic, and the ordinary UART watchdog.
+Subsequent N messages never refresh that watchdog; only fresh synchronized U
+commands do so in autonomous mode. SITL startup is unchanged.
 
 ## Exchange and clocks
 

@@ -140,6 +140,14 @@ hitl:
 
 Run `python simulator.py config.yaml` using your configuration's filename.
 Close any serial monitor holding that COM port before starting. The same
+With hitl-platform, start the simulator before commanding antenna deployment.
+It prints a waiting message and holds simulation time at zero indefinitely until
+all four antenna rods report deployed in normal mode. Only then do physics,
+real-time pacing and the actuator UART watchdog start. Ctrl-C cancels the wait.
+Antenna status notifications are sent on changes, not replayed for late
+connections; reset HITL before another deployment run. This requires the updated
+HITL firmware and its `N` protocol extension. SITL does not use this gate.
+
 `timeout_s` bounds each outbound write and fresh actuator stream silence (or each lockstep reply),
 including replies arriving in fragments. A disconnect ends the run with an
 I/O error. Windows HITL does not use the SITL command or its build tools;
