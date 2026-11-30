@@ -140,12 +140,21 @@ hitl:
 
 Run `python simulator.py config.yaml` using your configuration's filename.
 Close any serial monitor holding that COM port before starting. The same
-With hitl-platform, start the simulator before commanding antenna deployment.
+With hitl-platform, each simulator run first resets the emulated platform over
+UART and waits for acknowledgement. This retracts/disarms the boom, closes the
+antenna, and clears sensor/EPS/actuator state. Flash the updated HITL firmware
+with R/K reset support; older firmware produces a reset acknowledgement error.
+Start the simulator before commanding antenna deployment.
 It prints a waiting message and holds simulation time at zero indefinitely until
-all four antenna rods report deployed in normal mode. Only then do physics,
-real-time pacing and the actuator UART watchdog start. Ctrl-C cancels the wait.
+all four antenna rods report deployed in normal mode with heaters and algorithm
+off. Autonomous HITL then waits without an actuator deadline for its first fresh,
+synchronized actuator report, sending initial sensor readings and clock anchors
+while the OBC finishes initializing. Physics, real-time pacing, and the actuator
+watchdog start only after that report. Ctrl-C cancels either wait. Normal stream
+timeouts remain enabled after startup.
 Antenna status notifications are sent on changes, not replayed for late
-connections; reset HITL before another deployment run. This requires the updated
+connections; each new run now automatically resets HITL. Reset the separate
+OBC after the simulator reaches the antenna-wait message to restart its commands. This requires the updated
 HITL firmware and its `N` protocol extension. SITL does not use this gate.
 
 `timeout_s` bounds each outbound write and fresh actuator stream silence (or each lockstep reply),

@@ -7,6 +7,8 @@ def format_message(kind, values):
     def vector(name, components, scale, unit):
         return f"{name}=[" + ', '.join(f'{x / scale:.6f}' for x in components) + f"] {unit}"
 
+    if kind in (wire.R, wire.K):
+        return f"{'R reset' if kind == wire.R else 'K reset acknowledged'} session=0x{values[0]:08x}"
     if kind == wire.N:
         local, status, heaters, elapsed, switches = values
         return (f"N antenna local={local} ms doors=0x{status >> 4:x} "

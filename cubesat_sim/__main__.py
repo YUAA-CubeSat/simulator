@@ -80,9 +80,19 @@ def run(config, on_output_ready=None):
             if config["hitl"].get("log_usb_rx", False) else None
         )
         if sim["mode"] == "hitl":
+            tqdm.write("Resetting HITL platform for a new simulation...", file=sys.stderr)
+            controller.reset_platform()
             tqdm.write("Waiting for antenna deployment (no timeout; Ctrl-C to cancel)...", file=sys.stderr)
             controller.wait_for_antenna_deployment()
-            tqdm.write("Antenna deployed; starting simulation and UART watchdog.", file=sys.stderr)
+            tqdm.write("Antenna deployed; waiting for the first valid actuator report (no timeout)...", file=sys.stderr)
+            def publish_initial_sensors():
+                controller.magnetometers(0.0, *sensors.magnetometers(plant))
+                controller.accelerometers(0.0, *sensors.accelerometers(plant))
+                controller.gyroscopes(0.0, *sensors.gyroscopes(plant))
+                controller.sun(0.0, sensors.sun(plant))
+                controller.battery(0.0, plant.power.battery_voltage_V, plant.power.battery_power_W)
+            controller.wait_for_actuator_stream(sim["control_period_s"], publish_initial_sensors)
+            tqdm.write("Controller ready; starting simulation and UART watchdog.", file=sys.stderr)
         if monitor.station is not None:
             monitor.update(plant.state()["position_m"], plant.time_s)
             if file:

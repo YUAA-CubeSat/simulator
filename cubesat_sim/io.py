@@ -46,7 +46,7 @@ class _BinaryController:
     def _delta32(new, old):
         return ((new - old + 0x80000000) & 0xffffffff) - 0x80000000
 
-    def _stream_step(self, tick, time_s, dt_s):
+    def _stream_step(self, tick, time_s, dt_s, *, watchdog=True):
         now = time.monotonic()
         if self.stream_started is None:
             self.stream_started = now
@@ -69,7 +69,7 @@ class _BinaryController:
         if data and self.on_receive is not None:
             self.on_receive(data)
         for kind, values in self._frames(data):
-            if kind == wire.N:
+            if kind in (wire.N, wire.K):
                 continue  # Antenna status never renews the actuator watchdog.
             if kind != wire.U:
                 raise ValueError("autonomous exchange requires U actuator frames; check firmware clock mode")
@@ -96,7 +96,7 @@ class _BinaryController:
             rate_time = anchor[1] + self._delta32(epoch, sync_local) / 1000
             self.stream_estimate = (rate_time, valid, wx/1e6, wy/1e6, wz/1e6)
         last = self.stream_started if self.last_stream_rx is None else self.last_stream_rx
-        if time.monotonic() - last > self.timeout:
+        if watchdog and time.monotonic() - last > self.timeout:
             raise TimeoutError(f"{self.transport} actuator stream timed out "
                                f"(tick={tick}, partial_reply_bytes={len(self.buffer)}, "
                                f"invalid_frames={self.rx_frame_errors}, timeout_s={self.timeout:g})")
@@ -192,7 +192,7 @@ class _BinaryController:
                 if not packet:
                     continue
                 kind, values = wire.decode(packet)
-                if kind == wire.N:
+                if kind in (wire.N, wire.K):
                     continue
                 if kind != wire.A or values[0] != (tick & 0xffffffff):
                     raise ValueError("invalid actuator message or tick mismatch")
@@ -327,6 +327,38 @@ class HitlController(_BinaryController):
         self.buffer = bytearray()
         self.pending = bytearray()
 
+    def reset_platform(self):
+        """Start a new HITL session; reject stale acknowledgements and telemetry."""
+        token = secrets.randbits(32)
+        request = b"\0" + wire.encode(wire.R, [token])
+        deadline = time.monotonic() + 5.0
+        next_request = 0.0
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            if now >= next_request:
+                self._send(request)
+                next_request = now + 0.25
+            try:
+                data = self._read(min(0.25, max(0.001, deadline - time.monotonic())))
+            except TimeoutError:
+                continue
+            if self.on_receive is not None:
+                self.on_receive(data)
+            for kind, values in self._frames(data):
+                if kind == wire.K and values == [token]:
+                    self.buffer.clear()
+                    self.rx_discard = False
+                    self.pending.clear()
+                    self.syncs.clear()
+                    self.next_sync = None
+                    self.stream_started = self.last_stream_rx = None
+                    self.last_stream_sequence = None
+                    self.stream_command = (np.zeros(3), 0.0)
+                    self.stream_estimate = None
+                    return
+        raise TimeoutError("HITL reset was not acknowledged within 5 s; check the "
+                           "port/baudrate and flash hitl-platform firmware with reset support")
+
     def wait_for_antenna_deployment(self):
         """Wait without a deadline for all four normal-mode doors to open.
 
@@ -345,8 +377,7 @@ class HitlController(_BinaryController):
             for kind, values in self._frames(data):
                 if kind == wire.N:
                     _, status, heaters, elapsed, switches = values
-                    deployed |= (status & 0xfc == 0xf0 and status & 3 != 3
-                                 and switches == 0xff)
+                    deployed |= (status == 0xf0 and heaters == 0 and switches == 0xff)
             if deployed:
                 # Drop pre-start actuator fragments; only our new T anchors count.
                 self.buffer.clear()
@@ -357,6 +388,25 @@ class HitlController(_BinaryController):
                 self.next_sync = None
                 self.syncs.clear()
                 return
+
+    def wait_for_actuator_stream(self, dt_s, publish_sensors):
+        """Finish autonomous startup without advancing physics or timing out.
+
+        Deployment precedes OBC service initialization. Supply the frozen initial
+        sensor state and T anchors until a fresh, synchronized U confirms readiness.
+        Only this startup path disables the missing-actuator watchdog; I/O errors
+        and write deadlines still propagate. Lockstep has no unsolicited stream.
+        """
+        if self.exchange != "autonomous":
+            return
+        while True:
+            publish_sensors()
+            self._stream_step(0, 0.0, dt_s, watchdog=False)
+            if self.last_stream_rx is not None:
+                # Refresh the anchor against the newly starting simulation clock.
+                self.next_sync = None
+                return
+            time.sleep(dt_s)
 
     def _write(self, data, remaining):
         try:

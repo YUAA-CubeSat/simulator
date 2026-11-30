@@ -2,7 +2,7 @@
 
 This is the shared simulator ↔ YUAA development board ↔ OBC wire contract.
 It replaces the ASCII line protocol completely. Upgrade both endpoints together;
-there is no automatic fallback or negotiation. `M/C/G/S/B/T/A/U/N` below are names
+there is no automatic fallback or negotiation. `M/C/G/S/B/T/A/U/N/R/K` below are names
 for numeric identifiers, **not transmitted ASCII characters**.
 
 ## Framing
@@ -67,8 +67,8 @@ the representable range cause a host error rather than wrapping or saturating.
 ## HITL antenna status extension (N)
 
 The v1 type space is full. `N` uses header **0x10** (version 2, type 0);
-all existing messages keep their original v1 headers and payloads. No other v2
-types are defined. The same COBS framing and CRC apply. This extension is for
+all existing v1 messages keep their original headers and payloads.
+The reset exchange below uses v2 types 1 and 2. The same COBS framing and CRC apply. This extension is for
 hitl-platform → simulator only; the v1-only C/SITL endpoints are unchanged.
 
 Payload: `local_ms:u32, status:u8, heaters:u8, timer_s:u8, switches:u8`
@@ -83,18 +83,51 @@ The four status bytes are the EnduroSat UHF Antenna III direct I²C read reply:
   set for that rod to be open.
 
 HITL sends its initial status and subsequent changes independently of T anchors
-or valid magnetorquer inputs. There is no periodic replay: **start the simulator
-and wait for its waiting message before antenna deployment**. Reset HITL to
-return the modeled doors to closed for a new run.
+or valid magnetorquer inputs. There is no periodic replay. The simulator resets
+HITL automatically at the beginning of each run using the exchange below.
+Wait for its antenna-wait message before starting OBC deployment.
 
 The simulator holds simulation time at zero and listens indefinitely until a
 CRC-valid N indicates all four doors and all eight switches open in normal
-mode. Partial deployment and test mode do not start the simulation. Ctrl-C
+mode, with the algorithm and heaters off. Partial deployment and test mode do not start the simulation. Ctrl-C
 cancels the wait; serial disconnection remains an error. No sensor traffic,
-T anchors, or actuator watchdog runs while waiting. After deployment it starts
-physics, real-time pacing, sensor traffic, and the ordinary UART watchdog.
+T anchors, or actuator watchdog runs during the antenna wait. After deployment,
+autonomous HITL enters a second startup phase: it sends the frozen initial sensor
+state (including EPS voltage) and T anchors while waiting indefinitely for the
+first fresh, synchronized U. OBC service initialization may still be in progress.
+Simulation time and real-time pacing remain paused throughout both phases. Only
+that first valid U starts physics and the ordinary actuator watchdog. Corrupt,
+unsynchronized, old-session, and antenna-only messages cannot complete readiness.
+Transport errors and write timeouts still apply; Ctrl-C cancels either wait.
+Lockstep HITL has no unsolicited U stream and keeps its normal post-deployment
+request/reply timeout.
 Subsequent N messages never refresh that watchdog; only fresh synchronized U
 commands do so in autonomous mode. SITL startup is unchanged.
+
+## HITL session reset (R/K)
+
+Every HITL simulator run, after opening/flushing serial and the configured boot
+grace period, sends **R**: header `0x11` (v2/type 1), payload `session:u32`.
+HITL replies **K**: header `0x12` (v2/type 2), with the same token. Both frames
+are 9 bytes including COBS delimiter and CRC. A fresh random token identifies
+each run. The host prefixes requests with a zero delimiter to discard any
+partial previous-session input, retries every 250 ms, and requires a matching
+acknowledgement within 5 seconds. Old telemetry and acknowledgements with other
+tokens cannot complete the reset. Missing support produces an explicit reset
+error; update both simulator and hitl-platform firmware together.
+
+HITL applies reset between I²C transactions and complete UART frames. It clears
+sensor values/registers, EPS state, boom position/session/faults (retracted and
+disarmed), antenna deployment (all doors closed, heaters off), actuator caches,
+clock anchors, report sequence, parsers and diagnostic counters. It then sends
+K, followed by the initial antenna status. Its MCU clock keeps running; this is
+a simulated-state reset, not a power cycle. Repeated R with the latest token
+only resends K and does not reset again. K is ignored during ordinary streaming.
+
+The host waits for reset acknowledgement before accepting antenna deployment.
+The reset does not reset the separate OBC or its controller state. For a fully
+fresh run, start the simulator, wait for the antenna-wait message, then reset
+the OBC so it reinitializes sensors and reissues antenna/boom commands.
 
 ## Exchange and clocks
 
