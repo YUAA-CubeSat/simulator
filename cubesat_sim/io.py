@@ -41,6 +41,9 @@ class _BinaryController:
         self.stream_estimate = None
         self.rx_frame_errors = 0
         self.rx_discard = False
+        self.last_sync_tx = None
+        self.stream_rejects = dict(anchor=0, timestamp=0, sequence=0)
+        self.bytes_since_command = 0
 
     @staticmethod
     def _delta32(new, old):
@@ -53,7 +56,12 @@ class _BinaryController:
         period = wire.quantize(dt_s, 1000)
         if not 1 <= period <= 65535:
             raise ValueError("control period must be 1..65535 ms")
-        if self.next_sync is None or now >= self.next_sync:
+        # Retry a lost anchor during a gap, without extending the watchdog.
+        retry = (self.transport == 'UART' and self.last_stream_rx is not None
+                 and self.last_sync_tx is not None
+                 and now - max(self.last_stream_rx, self.last_sync_tx) >= self.timeout / 3)
+        if self.next_sync is None or now >= self.next_sync or retry:
+            self.last_sync_tx = now
             self.sync_token = (self.sync_token + 1) & 0xffffffff
             host_ms = wire.quantize(time_s, 1000) & 0xffffffff
             self.pending.extend(wire.encode(wire.T, [self.sync_token, host_ms, period]))
@@ -66,6 +74,7 @@ class _BinaryController:
             self.pending.clear()
         # Nonblocking and bounded: no request/reply round trip on the physics path.
         data = self._read_available()
+        self.bytes_since_command += len(data)
         if data and self.on_receive is not None:
             self.on_receive(data)
         for kind, values in self._frames(data):
@@ -79,17 +88,24 @@ class _BinaryController:
                 continue
             anchor = self.syncs.get(sync_tick)
             if not synced or anchor is None or anchor[0] != host_ms:
+                self.stream_rejects['anchor'] += 1
                 continue  # Startup/previous-session stream is not an acknowledgement of our anchor.
             delta = self._delta32(local_ms, sync_local)
             if delta < 0:
+                self.stream_rejects['timestamp'] += 1
                 continue
             # Map firmware time to the host's monotonic clock using the echoed anchor.
             # This bounds buffered command age; anchor transit time is conservatively included.
             age = time.monotonic() - (anchor[2] + delta / 1000)
             if age > self.timeout or age < -self.timeout:
+                self.stream_rejects['timestamp'] += 1
                 continue
             if self.last_stream_sequence is not None and self._delta32(seq, self.last_stream_sequence) <= 0:
+                self.stream_rejects['sequence'] += 1
                 continue
+            self.bytes_since_command = 0
+            for key in self.stream_rejects:
+                self.stream_rejects[key] = 0
             self.last_stream_sequence = seq
             self.last_stream_rx = time.monotonic() - max(0.0, age)
             self.stream_command = validate_command([mx/1e6, my/1e6, mz/1e6], boom/1000)
@@ -99,7 +115,10 @@ class _BinaryController:
         if watchdog and time.monotonic() - last > self.timeout:
             raise TimeoutError(f"{self.transport} actuator stream timed out "
                                f"(tick={tick}, partial_reply_bytes={len(self.buffer)}, "
-                               f"invalid_frames={self.rx_frame_errors}, timeout_s={self.timeout:g})")
+                               f"invalid_frames={self.rx_frame_errors}, timeout_s={self.timeout:g}, "
+                               f"last_sequence={self.last_stream_sequence}, "
+                               f"bytes_since_command={self.bytes_since_command}, "
+                               f"rejected_since_command={self.stream_rejects})")
         self.estimate = self.stream_estimate
         return self.stream_command
 
@@ -133,7 +152,9 @@ class _BinaryController:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"{self.transport} write timed out")
-            written = self._write(data[offset:], remaining)
+            # Use a stable initial timeout. Only partial writes need the
+            # shrinking remainder. pySerial setters reconfigure the UART.
+            written = self._write(data[offset:], remaining if offset else self.timeout)
             if not written:
                 raise ConnectionError(f"{self.transport} closed during write")
             offset += written
@@ -410,7 +431,8 @@ class HitlController(_BinaryController):
 
     def _write(self, data, remaining):
         try:
-            self.serial.write_timeout = remaining
+            if self.serial.write_timeout != remaining:
+                self.serial.write_timeout = remaining
             return self.serial.write(data)
         except serial.SerialTimeoutException as exc:
             raise TimeoutError("UART write timed out") from exc
@@ -419,7 +441,8 @@ class HitlController(_BinaryController):
 
     def _read(self, remaining):
         try:
-            self.serial.timeout = remaining
+            if self.serial.timeout != remaining:
+                self.serial.timeout = remaining
             # Wait for one byte when idle; drain available bytes without waiting
             # to fill a 256-byte buffer on every short protocol response.
             data = self.serial.read(max(1, min(256, self.serial.in_waiting)))
@@ -431,7 +454,8 @@ class HitlController(_BinaryController):
 
     def _read_available(self):
         try:
-            self.serial.timeout = 0
+            if self.serial.timeout != 0:
+                self.serial.timeout = 0
             count = min(4096, self.serial.in_waiting)
             return self.serial.read(count) if count else b""
         except serial.SerialException as exc:

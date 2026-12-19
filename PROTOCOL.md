@@ -116,7 +116,9 @@ acknowledgement within 5 seconds. Old telemetry and acknowledgements with other
 tokens cannot complete the reset. Missing support produces an explicit reset
 error; update both simulator and hitl-platform firmware together.
 
-HITL applies reset between I²C transactions and complete UART frames. It clears
+HITL applies reset between addressed I²C transactions and complete UART frames.
+It does not wait for the global I²C BUSY flag or for the OBC to make its first
+transaction; a fresh boot can acknowledge reset with no sensor traffic. It clears
 sensor values/registers, EPS state, boom position/session/faults (retracted and
 disarmed), antenna deployment (all doors closed, heaters off), actuator caches,
 clock anchors, report sequence, parsers and diagnostic counters. It then sends

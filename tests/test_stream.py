@@ -56,6 +56,57 @@ class StreamTests(unittest.TestCase):
         self.c.step(6,.06,.01)
         self.assertEqual(self.c.last_stream_sequence,1)
 
+    def test_gap_after_first_command_reanchors_without_extending_watchdog(self):
+        self.now += .01
+        self.rx.return_value = self.frame()
+        self.c.step(0, 0, .01)
+        self.now += .06
+        self.rx.return_value = b'bad\0'
+        self.c.step(6, .06, .01)
+        self.assertNotEqual(self.c.sync_token, self.token)
+        self.now += .10
+        self.rx.return_value = b''
+        with self.assertRaisesRegex(TimeoutError, 'last_sequence=1, bytes_since_command=4'):
+            self.c.step(16, .16, .01)
+
+    def test_recovery_after_bad_frame_with_zero_dipole(self):
+        self.now += .01
+        self.rx.return_value = self.frame()
+        self.c.step(0, 0, .01)
+        self.now += .06
+        self.rx.return_value = b'bad\0'
+        self.c.step(6, .06, .01)
+        token = self.c.sync_token
+        self.assertNotEqual(token, self.token)
+        for tick in range(7, 40):
+            self.now += .01
+            local = 10070 + 10 * (tick - 6)
+            self.rx.return_value = w.encode(w.U, [
+                tick, 0, 0, 0, 100, 0, 0, 0, 0, 0, local, token, 60, 10070, 1])
+            np.testing.assert_array_equal(self.c.step(tick, tick * .01, .01)[0], np.zeros(3))
+        self.assertEqual(self.c.last_stream_sequence, 39)
+        self.assertEqual(self.c.rx_frame_errors, 1)
+
+    def test_steady_stream_does_not_reconfigure_serial_port(self):
+        class Port:
+            timeout = 0
+            write_timeout = .15
+            in_waiting = 0
+
+            def __setattr__(self, name, value):
+                raise AssertionError(f'unnecessary serial reconfiguration: {name}')
+
+            def write(self, data):
+                return len(data)
+
+            def close(self):
+                pass
+
+        self.c.serial = Port()
+        with patch('cubesat_sim.io.time.monotonic', side_effect=[100., 100.00001]):
+            self.c._send(b'test')
+        self.assertEqual(HitlController._read_available(self.c), b'')
+
     def test_partial_corrupt_and_oversized_frames_recover(self):
         packet=self.frame()
         self.now+=.01; self.rx.return_value=packet[:12]

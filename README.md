@@ -151,7 +151,12 @@ off. Autonomous HITL then waits without an actuator deadline for its first fresh
 synchronized actuator report, sending initial sensor readings and clock anchors
 while the OBC finishes initializing. Physics, real-time pacing, and the actuator
 watchdog start only after that report. Ctrl-C cancels either wait. Normal stream
-timeouts remain enabled after startup.
+timeouts remain enabled after startup. A gap of one third of the watchdog
+interval triggers another sync anchor. Only a fresh actuator report renews
+the watchdog. On timeout, `last_sequence` identifies the last accepted report.
+`bytes_since_command` counts subsequent receive batches in bytes and
+`rejected_since_command` counts reports rejected for synchronization, time
+or sequence errors since that report. `invalid_frames` is cumulative.
 Antenna status notifications are sent on changes, not replayed for late
 connections; each new run now automatically resets HITL. Reset the separate
 OBC after the simulator reaches the antenna-wait message to restart its commands. This requires the updated
