@@ -21,7 +21,7 @@ and field constraints before publishing data. Corrupt/oversized frames are
 ignored through the next delimiter. A lost delimiter can discard two frames;
 the following valid frame resynchronizes. No sensor retransmission occurs; cached readings retain their freshness limits.
 Lockstep stops on corrupt or wrong-tick replies. Autonomous reception discards
-corrupt frames and stops if no fresh synchronized command arrives within the watchdog. UART/USB diagnostics must use a
+corrupt frames and expires stale commands. UART/USB diagnostics must use a
 separate channel. Serial configuration is 8N1, no flow control.
 
 ## Payloads and units
@@ -92,13 +92,16 @@ CRC-valid N indicates all four doors and all eight switches open in normal
 mode, with the algorithm and heaters off. Partial deployment and test mode do not start the simulation. Ctrl-C
 cancels the wait; serial disconnection remains an error. No sensor traffic,
 T anchors, or actuator watchdog runs during the antenna wait. After deployment,
-autonomous HITL enters a second startup phase: it sends the frozen initial sensor
-state (including EPS voltage) and T anchors while waiting indefinitely for the
-first fresh, synchronized U. OBC service initialization may still be in progress.
-Simulation time and real-time pacing remain paused throughout both phases. Only
-that first valid U starts physics and the ordinary actuator watchdog. Corrupt,
-unsynchronized, old-session, and antenna-only messages cannot complete readiness.
-Transport errors and write timeouts still apply; Ctrl-C cancels either wait.
+autonomous HITL starts real-time physics and sends sensors, EPS voltage and T
+anchors even when SAFE suppresses U. Until the first fresh synchronized U and
+whenever the latest U expires, use zero dipole, hold the current boom length
+and report no estimate. Continue sequence validation across gaps. A fresh U
+restores control. Silence does not identify the OBC mode.
+
+With `hitl.require_actuator_stream: true`, autonomous HITL instead sends frozen
+initial sensors and T anchors until the first fresh synchronized U starts
+physics and pacing. Subsequent stream expiry stops the run. Transport errors
+and write timeouts still apply in either configuration.
 Lockstep HITL has no unsolicited U stream and keeps its normal post-deployment
 request/reply timeout.
 Subsequent N messages never refresh that watchdog; only fresh synchronized U
@@ -161,7 +164,7 @@ synchronized U arrives. This is timestamp alignment, not oscillator discipline.
 
 `timeout_s` bounds writes and the age/silence of fresh synchronized output, not
 an individual T reply. Bad CRC/oversized frames are discarded and counted; a stale
-stream still stops the run. Firmware sensor freshness and pulse limits remain
+stream stops autonomous SITL and strict HITL only. Firmware sensor freshness and pulse limits remain
 active without T. OBC development mode also inhibits motion after one second
 without sensor input; periodic cache publication does not renew that watchdog.
 

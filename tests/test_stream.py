@@ -66,6 +66,7 @@ class StreamTests(unittest.TestCase):
         self.assertNotEqual(self.c.sync_token, self.token)
         self.now += .10
         self.rx.return_value = b''
+        self.c.require_actuator_stream = True
         with self.assertRaisesRegex(TimeoutError, 'last_sequence=1, bytes_since_command=4'):
             self.c.step(16, .16, .01)
 
@@ -125,15 +126,42 @@ class StreamTests(unittest.TestCase):
         self.now+=.2
         self.rx.return_value=(self.frame(seq=2)+self.frame(seq=3,local=10210,synced=0)
                               +self.frame(seq=4,local=10210,token=(self.token+10)&0xffffffff))
-        with self.assertRaisesRegex(TimeoutError,'stream timed out'):
-            self.c.step(21,.21,.01)
+        dipole, boom = self.c.step(21,.21,.01)
+        np.testing.assert_array_equal(dipole, np.zeros(3))
+        self.assertIsNone(boom)
+        self.assertIsNone(self.c.estimate)
         self.assertEqual(self.c.last_stream_sequence,1)
 
     def test_recently_received_old_command_expires_by_source_age(self):
         self.now+=.14; self.rx.return_value=self.frame(local=10000)
         self.c.step(14,.14,.01)
         self.now+=.02; self.rx.return_value=b''
-        with self.assertRaises(TimeoutError): self.c.step(16,.16,.01)
+        dipole, boom = self.c.step(16,.16,.01)
+        np.testing.assert_array_equal(dipole, np.zeros(3))
+        self.assertIsNone(boom)
+        self.assertIsNone(self.c.estimate)
+
+    def test_safe_boot_loss_and_recovery(self):
+        for seq in (1, 2):
+            self.now += 60
+            t = self.now - 100
+            self.rx.return_value = b''
+            self.c.battery(t, 3.5, 0)
+            dipole, boom = self.c.step(seq, t, .01)
+            np.testing.assert_array_equal(dipole, np.zeros(3))
+            self.assertIsNone(boom)
+            self.assertIsNone(self.c.estimate)
+            token = self.c.sync_token
+            self.assertIn(w.encode(w.B, [round(t*1000), 3500, 0]), self.port.write.call_args.args[0])
+            self.now += .01
+            if seq == 2:
+                self.rx.return_value = self.frame(seq=1, token=token, host=round(t*1000))
+                self.assertIsNone(self.c.step(seq, t+.01, .01)[1])
+            self.rx.return_value = self.frame(seq=seq, token=token, host=round(t*1000))
+            dipole, boom = self.c.step(seq, t+.01, .01)
+            np.testing.assert_allclose(dipole, [.1, 0, -.1])
+            self.assertEqual(boom, 3)
+            self.assertIsNotNone(self.c.estimate)
 
     def test_sequence_and_clock_wrap(self):
         self.now+=.01; self.rx.return_value=self.frame(seq=0xffffffff,local=4,sync_local=0xfffffffa)
@@ -157,6 +185,6 @@ class StreamTests(unittest.TestCase):
         self.port.read.assert_called_once_with(51)
 
     def test_invalid_exchange_configuration(self):
-        for config in ({'exchange':'bad'}, {'sync_period_s':0}, {'sync_period_s':float('nan')}):
+        for config in ({'require_actuator_stream':'false'}, {'exchange':'bad'}, {'sync_period_s':0}, {'sync_period_s':float('nan')}):
             with self.assertRaises(ValueError):
                 HitlController(dict(port='COM12',baudrate=921600,timeout_s=.15,**config))

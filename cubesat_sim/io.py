@@ -24,6 +24,8 @@ def validate_command(dipole, length):
 
 
 class _BinaryController:
+    require_actuator_stream = True
+
     def _configure_exchange(self, config, default):
         self.exchange = config.get("exchange", default)
         if self.exchange not in ("autonomous", "lockstep"):
@@ -112,7 +114,14 @@ class _BinaryController:
             rate_time = anchor[1] + self._delta32(epoch, sync_local) / 1000
             self.stream_estimate = (rate_time, valid, wx/1e6, wy/1e6, wz/1e6)
         last = self.stream_started if self.last_stream_rx is None else self.last_stream_rx
-        if watchdog and time.monotonic() - last > self.timeout:
+        expired = time.monotonic() - last > self.timeout
+        if not self.require_actuator_stream and (self.last_stream_rx is None or expired):
+            # No U during SAFE. Keep the sequence and anchors for replay checks,
+            # but discard both the old target and the old rate estimate.
+            self.stream_command = (np.zeros(3), None)
+            self.stream_estimate = self.estimate = None
+            return self.stream_command
+        if watchdog and expired:
             raise TimeoutError(f"{self.transport} actuator stream timed out "
                                f"(tick={tick}, partial_reply_bytes={len(self.buffer)}, "
                                f"invalid_frames={self.rx_frame_errors}, timeout_s={self.timeout:g}, "
@@ -320,6 +329,9 @@ class HitlController(_BinaryController):
 
     def __init__(self, config, on_receive=None):
         self._configure_exchange(config, "autonomous")
+        self.require_actuator_stream = config.get("require_actuator_stream", False)
+        if type(self.require_actuator_stream) is not bool:
+            raise ValueError("hitl.require_actuator_stream must be a boolean")
         self.on_receive = on_receive
         baud = int(config["baudrate"])
         if baud <= 0:

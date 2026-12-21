@@ -17,7 +17,7 @@ class AntennaTests(unittest.TestCase):
         self.port.write.side_effect = lambda data: len(data)
         factory = patch('cubesat_sim.io.serial.Serial', return_value=self.port)
         factory.start(); self.addCleanup(factory.stop)
-        self.c = HitlController({'port': 'COM12', 'baudrate': 921600, 'timeout_s': .15})
+        self.c = HitlController({'port': 'COM12', 'baudrate': 921600, 'timeout_s': .15, 'require_actuator_stream': True})
         self.addCleanup(self.c.close)
 
     def event(self, status=0xf0, switches=0xff):
@@ -96,6 +96,8 @@ class AntennaTests(unittest.TestCase):
         with patch('cubesat_sim.__main__.HitlController') as factory, \
                 patch.object(Plant, 'step') as physics, patch('sys.stderr', io.StringIO()):
             c = factory.return_value
+            c.exchange = "autonomous"
+            c.require_actuator_stream = True
             def wait(dt, publish):
                 c.wait_for_antenna_deployment.assert_called_once()
                 publish()
@@ -108,6 +110,44 @@ class AntennaTests(unittest.TestCase):
             physics.assert_not_called()
             c.step.assert_not_called()
             c.close.assert_called_once()
+
+    def test_run_advances_in_safe_and_holds_partial_extension(self):
+        import io
+        from cubesat_sim.__main__ import run
+        from cubesat_sim.config import load_config
+        config = load_config(Path(__file__).resolve().parents[1] / 'config.example.yaml')
+        config['simulation'].update(mode='hitl', clock='realtime', output_csv=None,
+                                    duration_s=1, step_s=.01, control_period_s=.01)
+        config['hitl'].update(startup_delay_s=0, timeout_s=.155)
+        self.port.read.side_effect = [w.encode(w.K, [123]), self.event()]
+        batteries = []
+
+        def receive(controller):
+            # One command at 300 ms, followed by silence for the rest of the run.
+            batch = self.port.write.call_args.args[0]
+            for packet in batch.split(b'\0'):
+                if packet:
+                    kind, values = w.decode(packet)
+                    if kind == w.B:
+                        batteries.append(values[0])
+            if len(batteries) == 31:
+                token = controller.sync_token
+                host = controller.syncs[token][0]
+                return w.encode(w.U, [1, 100000, 0, 0, 1000, 0, 0, 0, 0, 0,
+                                      300, token, host, host, 1])
+            return b''
+
+        log = io.StringIO()
+        with patch('cubesat_sim.io.secrets.randbits', return_value=123), \
+                patch.object(HitlController, '_read_available', receive), \
+                patch('cubesat_sim.__main__.pace', side_effect=lambda start, t, lag: setattr(self, 'now', t)), \
+                patch('sys.stderr', log):
+            plant = run(config)
+        self.assertEqual(batteries, list(range(0, 1000, 10)))
+        self.assertAlmostEqual(plant.time_s, 1)
+        self.assertAlmostEqual(plant.boom_length, .16 * .05)
+        self.assertEqual(plant.power.magnetorquer_power_W, 0)
+        self.assertEqual(log.getvalue().count('actuator reports stale'), 1)
 
     def test_startup_reset_ignores_old_telemetry_and_retries_same_token(self):
         packets = [self.event(), w.encode(w.K, [99]), b'', w.encode(w.K, [123])]

@@ -38,6 +38,31 @@ def telemetry_row(plant, applied):
             power.nominal_power_W, power.nominal_energy_Wh]
 
 
+def start_hitl(controller, sensors, plant, period):
+    tqdm.write("Resetting HITL platform for a new simulation...", file=sys.stderr)
+    controller.reset_platform()
+    tqdm.write("Waiting for antenna deployment (no timeout; Ctrl-C to cancel)...", file=sys.stderr)
+    controller.wait_for_antenna_deployment()
+    if controller.exchange != "autonomous":
+        return
+    if not controller.require_actuator_stream:
+        tqdm.write("Antenna deployed. Starting with coils off and boom held "
+                   "until a fresh actuator report arrives.", file=sys.stderr)
+        return
+
+    tqdm.write("Antenna deployed; waiting for the first valid actuator report (no timeout)...", file=sys.stderr)
+
+    def publish_initial_sensors():
+        controller.magnetometers(0.0, *sensors.magnetometers(plant))
+        controller.accelerometers(0.0, *sensors.accelerometers(plant))
+        controller.gyroscopes(0.0, *sensors.gyroscopes(plant))
+        controller.sun(0.0, sensors.sun(plant))
+        controller.battery(0.0, plant.power.battery_voltage_V, plant.power.battery_power_W)
+
+    controller.wait_for_actuator_stream(period, publish_initial_sensors)
+    tqdm.write("Controller ready; starting simulation and UART watchdog.", file=sys.stderr)
+
+
 def run(config, on_output_ready=None):
     if config["simulation"]["mode"] == "orbit_solar":
         from .orbit_solar import run as run_orbit_solar
@@ -80,19 +105,8 @@ def run(config, on_output_ready=None):
             if config["hitl"].get("log_usb_rx", False) else None
         )
         if sim["mode"] == "hitl":
-            tqdm.write("Resetting HITL platform for a new simulation...", file=sys.stderr)
-            controller.reset_platform()
-            tqdm.write("Waiting for antenna deployment (no timeout; Ctrl-C to cancel)...", file=sys.stderr)
-            controller.wait_for_antenna_deployment()
-            tqdm.write("Antenna deployed; waiting for the first valid actuator report (no timeout)...", file=sys.stderr)
-            def publish_initial_sensors():
-                controller.magnetometers(0.0, *sensors.magnetometers(plant))
-                controller.accelerometers(0.0, *sensors.accelerometers(plant))
-                controller.gyroscopes(0.0, *sensors.gyroscopes(plant))
-                controller.sun(0.0, sensors.sun(plant))
-                controller.battery(0.0, plant.power.battery_voltage_V, plant.power.battery_power_W)
-            controller.wait_for_actuator_stream(sim["control_period_s"], publish_initial_sensors)
-            tqdm.write("Controller ready; starting simulation and UART watchdog.", file=sys.stderr)
+            start_hitl(controller, sensors, plant, sim["control_period_s"])
+        stream_active = False
         if monitor.station is not None:
             monitor.update(plant.state()["position_m"], plant.time_s)
             if file:
@@ -120,18 +134,32 @@ def run(config, on_output_ready=None):
             if tick % periods["control_period_s"] == 0:
                 controller.battery(t, plant.power.battery_voltage_V, plant.power.battery_power_W)
                 applied, boom_target = controller.step(tick, t, sim["control_period_s"])
+                # A missing target means hold the actual position, even mid-travel.
+                if boom_target is None:
+                    boom_target = plant.boom_length
+                    if stream_active:
+                        tqdm.write(f"t={t:g}s actuator reports stale (last_sequence="
+                                   f"{controller.last_stream_sequence}, rejected="
+                                   f"{controller.stream_rejects}). Coils off, boom held.",
+                                   file=sys.stderr)
+                    stream_active = False
+                elif sim["mode"] == "hitl" and not stream_active:
+                    tqdm.write(f"t={t:g}s actuator control active.", file=sys.stderr)
+                    stream_active = True
                 estimate = getattr(controller, "estimate", None)
             if estimator_log:
                 estimator_log.record(plant, tick, estimate)
             step_in_progress = True
             applied = plant.step(applied, boom_target)
+            # Short HITL pulses can fit entirely between periodic CSV samples.
+            dipole_changed = sim["mode"] == "hitl" and not np.array_equal(applied, last_applied)
             last_completed_time = plant.time_s
             last_applied = applied.copy()
             step_in_progress = False
             if monitor.station is not None:
                 monitor.update(plant.state()["position_m"], plant.time_s)
             checkpoint = checkpoint_steps > 0 and (tick + 1) % checkpoint_steps == 0
-            if file and ((tick + 1) % periods["telemetry_period_s"] == 0 or checkpoint
+            if file and (dipole_changed or (tick + 1) % periods["telemetry_period_s"] == 0 or checkpoint
                          or monitor.transition or (monitor.station is not None and tick + 1 == steps)):
                 writer.writerow(telemetry_row(plant, applied) + monitor.values)
                 last_recorded_time = plant.time_s

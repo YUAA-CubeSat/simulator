@@ -139,7 +139,7 @@ hitl:
 ```
 
 Run `python simulator.py config.yaml` using your configuration's filename.
-Close any serial monitor holding that COM port before starting. The same
+Close any serial monitor holding that COM port before starting.
 With hitl-platform, each simulator run first resets the emulated platform over
 UART and waits for acknowledgement. This retracts/disarms the boom, closes the
 antenna, and clears sensor/EPS/actuator state. Flash the updated HITL firmware
@@ -147,16 +147,23 @@ with R/K reset support; older firmware produces a reset acknowledgement error.
 Start the simulator before commanding antenna deployment.
 It prints a waiting message and holds simulation time at zero indefinitely until
 all four antenna rods report deployed in normal mode with heaters and algorithm
-off. Autonomous HITL then waits without an actuator deadline for its first fresh,
-synchronized actuator report, sending initial sensor readings and clock anchors
-while the OBC finishes initializing. Physics, real-time pacing, and the actuator
-watchdog start only after that report. Ctrl-C cancels either wait. Normal stream
-timeouts remain enabled after startup. A gap of one third of the watchdog
-interval triggers another sync anchor. Only a fresh actuator report renews
-the watchdog. On timeout, `last_sequence` identifies the last accepted report.
-`bytes_since_command` counts subsequent receive batches in bytes and
-`rejected_since_command` counts reports rejected for synchronization, time
-or sequence errors since that report. `invalid_frames` is cumulative.
+off. Autonomous HITL then starts physics, sensor and EPS updates, and clock
+anchors immediately. This lets the battery charge while the OBC boots in SAFE.
+Until a fresh synchronized U arrives, the coils are off and the boom holds its
+current length. If the last report ages past `timeout_s`, the simulator returns
+to that state at the next control step and clears the rate estimate. The next
+fresh report restores control automatically. The console logs transitions.
+Silence alone cannot distinguish SAFE from a missing actuator link.
+
+For bench diagnostics set `hitl.require_actuator_stream: true`. This restores
+the frozen initial sensor feed until the first valid report and stops the run
+on subsequent stream timeout. Ctrl-C cancels either wait. A gap of one third
+of the watchdog interval triggers another sync anchor. Only a fresh actuator
+report renews the watchdog. In the timeout error, `last_sequence` identifies
+the last accepted report, `bytes_since_command` counts subsequent received bytes,
+and `rejected_since_command` counts synchronization, time and sequence errors.
+`invalid_frames` is cumulative.
+
 Antenna status notifications are sent on changes, not replayed for late
 connections; each new run now automatically resets HITL. Reset the separate
 OBC after the simulator reaches the antenna-wait message to restart its commands. This requires the updated
@@ -525,7 +532,8 @@ T anchor; the host rejects old-session and stale buffered output. Lost occasiona
 T packets do not stop control. Before the first synchronized command, output is
 zero. The timeout remains a stream watchdog; it no longer imposes a round-trip
 deadline on every control step. Corrupt frames are counted and skipped until a
-valid delimiter/frame; a sustained loss of fresh output still stops the run.
+valid delimiter/frame. Sustained silence stops autonomous SITL and strict HITL.
+Default autonomous HITL continues with the coils off and the boom held.
 For Renode with REALTIME firmware, set the same options under `sitl`; native
 firmware and the C example require `sitl.exchange: lockstep` (the SITL default).
 
@@ -670,9 +678,11 @@ The following columns are appended to the existing CSV:
 
 Power columns average the **last dynamics step**, not the whole telemetry interval.
 Energy columns incorporate every dynamics step even when CSV sampling is sparse.
-The first row is written at the first telemetry sample or enabled checkpoint,
-whichever comes first (or earlier on a graceful interrupt);
-the configured initial state is available on `Plant` construction, not as a time-zero row.
+HITL also writes a row whenever the applied dipole changes, including the
+return to zero. This keeps short magnetorquer pulses visible between periodic
+samples. Timestamps mark the end of the dynamics step. Use `time_s` for
+intervals since the rows can be unevenly spaced. A change coinciding with a
+regular sample or checkpoint produces one row.
 
 Use the cumulative counters to audit energy, rather than integrating sparsely
 sampled power columns. Every row satisfies this balance, up to floating-point

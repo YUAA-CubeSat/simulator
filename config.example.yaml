@@ -105,6 +105,7 @@ sitl:
   timeout_s: 1.0             # wall-clock response/write deadline after startup
 
 hitl:
+  require_actuator_stream: false  # run through SAFE with coils off and boom held
   exchange: autonomous      # requires firmware built with the RTOS clock
   sync_period_s: 1.0        # occasional T timestamp anchors, not control triggers
   port: /dev/ttyUSB0

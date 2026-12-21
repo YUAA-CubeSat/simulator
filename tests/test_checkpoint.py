@@ -16,6 +16,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_hitl_records_short_pulse_between_periodic_samples(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / 'telemetry.csv'
+            config = load_config(ROOT / 'config.example.yaml')
+            config['simulation'].update(mode='hitl', clock='realtime', duration_s=1,
+                                        step_s=0.01, control_period_s=0.01, telemetry_period_s=1,
+                                        output_csv=str(output), checkpoint_steps=25)
+
+            def step(tick, *_):
+                return np.array([0, -0.05 if 24 <= tick < 28 else 0, 0]), 0
+
+            with patch('cubesat_sim.__main__.HitlController') as controller, \
+                    patch('cubesat_sim.__main__.pace'), patch('sys.stderr', io.StringIO()):
+                controller.return_value.estimate = None
+                controller.return_value.step.side_effect = step
+                run(config)
+            with output.open() as file:
+                rows = list(csv.DictReader(file))
+            # Pulse onset coincides with a checkpoint and must appear only once.
+            np.testing.assert_allclose([float(r['time_s']) for r in rows], [.25, .29, .5, .75, 1])
+            self.assertEqual([float(r['my_Am2']) for r in rows], [-.05, 0, 0, 0, 0])
+
     def test_checkpoints_are_readable_before_cleanup_and_do_not_duplicate_samples(self):
         for interval, expected in ((3, [[0.6], [0.6, 1.0, 1.2], [0.6, 1.0, 1.2]]),
                                    (5, [[1.0], [1.0, 1.2]]),
